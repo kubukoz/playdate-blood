@@ -1,0 +1,55 @@
+// Files that you can't forget to close, and errors that say what went wrong. `Files` has the
+// SDK's own functions, and `read_file` and `write_file` do a whole file at once.
+namespace playdate
+
+/// What the SDK had to say about a file.
+pub struct FileError { pub message: str }
+
+/// An open file. The compiler makes you `close` it in the end. That also keeps it out of your
+/// `Game`, which goes through C: to keep a file open between frames, use `Files.open`.
+pub linear struct OpenFile { priv raw: File }
+
+fn file_failure(what: str) -> FileError needs { Files } { FileError { message: Files.error() ?? what } }
+
+/// `mode` is `READ` for the game's own files, `READ_DATA` for its data folder, both with
+/// `READ.with(READ_DATA)`, or `WRITE` or `APPEND`, which are always in the data folder.
+pub fn OpenFile.open(path: str, mode: FileMode) -> OpenFile needs { Files } fails { FileError } {
+    let raw = Files.open(path, mode)
+    if raw.is_none() { fail file_failure("can't open $path") }
+    OpenFile { raw }
+}
+
+/// Fills `out` as far as the file goes, and returns how much that was. 0 is the end.
+pub fn OpenFile.read(f: OpenFile, mut out: [u8]) -> u64 needs { Files } fails { FileError } {
+    let n = Files.read(f.raw, mut out)
+    if n < 0 { fail file_failure("can't read") }
+    n.to_u64()
+}
+
+/// Writes all of `data`, or fails.
+pub fn OpenFile.write(f: OpenFile, data: [u8]) needs { Files } fails { FileError } {
+    let n = Files.write(f.raw, data)
+    if n < 0 || n.to_u64() != data.len() { fail file_failure("can't write") }
+}
+
+pub fn OpenFile.seek(f: OpenFile, to: i32, whence: Whence) needs { Files } fails { FileError } {
+    if Files.seek(f.raw, to, whence) != 0 { fail file_failure("can't seek") }
+}
+
+/// Where the next read or write happens.
+pub fn OpenFile.position(f: OpenFile) -> i32 needs { Files } fails { FileError } {
+    let at = Files.tell(f.raw)
+    if at < 0 { fail file_failure("can't tell the position") }
+    at
+}
+
+/// Makes sure that everything written so far is saved. Do this last, before closing.
+pub fn OpenFile.flush(f: OpenFile) needs { Files } fails { FileError } {
+    if Files.flush(f.raw) < 0 { fail file_failure("can't save") }
+}
+
+/// Best as `defer f.close()`, right after opening it.
+pub fn OpenFile.close(move f: OpenFile) needs { Files } {
+    let OpenFile { raw } = f
+    let _ = Files.close(raw)
+}

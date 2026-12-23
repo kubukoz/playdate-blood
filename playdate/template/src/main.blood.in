@@ -15,7 +15,7 @@ pub fn size() -> u32 { std.mem.size_of<Game>().to_u32() }
 
 /// Runs once.
 @export("pd_game_start")
-pub fn start(mut game: Game) needs { playdate.Api } {
+pub fn start(mut game: Game) needs { playdate.Display } {
     playdate.Display.set_refresh_rate(30.0)
     game.x = 200.0
     game.y = 120.0
@@ -23,7 +23,7 @@ pub fn start(mut game: Game) needs { playdate.Api } {
 
 /// Runs every frame. Returns whether anything was drawn.
 @export("pd_game_update")
-pub fn update(mut game: Game) -> bool needs { playdate.Api } {
+pub fn update(mut game: Game) -> bool needs { playdate.System, playdate.Graphics } {
     let b = playdate.buttons()
     if b.held.has(playdate.LEFT) { game.x -= 4.0 }
     if b.held.has(playdate.RIGHT) { game.x += 4.0 }

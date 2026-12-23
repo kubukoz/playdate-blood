@@ -200,6 +200,40 @@ fn Game.files(mut g: Game) needs { playdate.Api, Callbacks } {
     g.check("seek and tell", (std.bytes.to_str(last) ?? "") == "blood" && playdate.Files.tell(f) == 12)
     let _ = playdate.Files.close(f)
     g.check("file error", playdate.Files.open("missing", playdate.READ_DATA).is_none() && playdate.Files.error() is .Some(_))
+    g.check("open file", try { tail_of_copy()? == "blood" } catch { playdate.FileError { .. } => false })
+    let missing = try { let f = playdate.OpenFile.open("missing", playdate.READ_DATA)?; f.close(); "" } catch { playdate.FileError { message } => message }
+    g.check("open file error: $missing", missing.len() > 0)
+    let refused = try { read_only_write()?; "" } catch { playdate.FileError { message } => message }
+    g.check("writing to a file open for reading: $refused", refused.len() > 0)
+}
+
+fn write_copy() needs { playdate.Files } fails { playdate.FileError } {
+    let f = playdate.OpenFile.open("copy.txt", playdate.WRITE)?
+    defer f.close()
+    f.write("hello, ")?
+    f.write("blood")?
+    f.flush()?
+}
+
+/// Writes a file, reads its end back, and cleans up.
+fn tail_of_copy() -> str needs { playdate.Files } fails { playdate.FileError } {
+    write_copy()?
+    let f = playdate.OpenFile.open("copy.txt", playdate.READ_DATA)?
+    defer f.close()
+    f.seek(-5, .End)?
+    let buffer: [u8; 16] = [0; 16]
+    let n = f.read(mut buffer)?
+    let at = f.position()?
+    let end = f.read(mut buffer[n..16])?
+    let _ = playdate.Files.unlink("copy.txt", false)
+    if at != 12 || end != 0 { return "wrong place" }
+    std.bytes.to_str(buffer[0..n]) ?? ""
+}
+
+fn read_only_write() needs { playdate.Files } fails { playdate.FileError } {
+    let f = playdate.OpenFile.open("renamed.txt", playdate.READ_DATA)?
+    defer f.close()
+    f.write("x")?
 }
 
 fn new_box(x: f32, y: f32, tag: u8) -> playdate.Sprite needs { playdate.Sprites } {

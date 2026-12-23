@@ -60,10 +60,10 @@ pub struct Game { pub x: f32 }
 pub fn size() -> u32 { std.mem.size_of<Game>().to_u32() }
 
 @export("pd_game_start")
-pub fn start(mut game: Game) needs { playdate.Api } { game.x = 200.0 }
+pub fn start(mut game: Game) { game.x = 200.0 }
 
 @export("pd_game_update")
-pub fn update(mut game: Game) -> bool needs { playdate.Api } {
+pub fn update(mut game: Game) -> bool needs { playdate.System, playdate.Graphics } {
     game.x += playdate.System.crank_change()
     playdate.Graphics.clear(playdate.WHITE)
     playdate.fill_circle(game.x.to_i32(), 120, 20, playdate.Color.shade(8))
@@ -82,6 +82,7 @@ pub fn main() -> u8 {
 
 - `Game` is all your state. It starts as zeros. It has to be flat: numbers, bools, handles, fixed arrays, and `@repr(C)` structs of those.
 - `update` returns whether it drew anything.
+- `needs` lists the parts of the Playdate a function may use, and the compiler checks it. `playdate.Api` is all of them.
 - To hear about locking, pausing or quitting, export `pd_game_event` with `(mut game: Game, event: u32, arg: u32)`. The numbers are `playdate.Event`'s, in order. Call it from `main` too.
 - If Blood traps on the console, on an overflow for example, the error screen names the trap.
 
@@ -106,6 +107,21 @@ Some things differ from C:
 - **Results that are arrays**, such as collisions, go into an array you pass. The function returns how many there were.
 - **Raw memory**, such as an audio buffer, is read and written through `playdate.Memory`.
 
+### Files
+
+`read_file` and `write_file` do a whole file at once. For anything else there's `OpenFile`:
+
+```blood
+fn save(scores: [u8]) needs { playdate.Files } fails { playdate.FileError } {
+    let f = playdate.OpenFile.open("scores", playdate.WRITE)?
+    defer f.close()
+    f.write(scores)?
+    f.flush()?
+}
+```
+
+Every step can fail with a `FileError`, whose `message` comes from the SDK. Forget to close the file and it doesn't compile.
+
 ### The internet
 
 `Request` and `Socket` are HTTP and TCP without callbacks. You poll them from `update`, and they close themselves when they're over. Ask the player first:
@@ -114,7 +130,7 @@ Some things differ from C:
 @repr(C)
 pub struct Game { pub request: playdate.Request, pub asked: bool }
 
-fn Game.fetch(mut g: Game) needs { playdate.Api } {
+fn Game.fetch(mut g: Game) needs { playdate.Net, playdate.System } {
     if !g.asked && playdate.network_access("to get the high scores") == .Allowed {
         g.asked = true
         g.request = playdate.Request.get("https://example.com/scores") ?? playdate.Request.none()
@@ -173,7 +189,7 @@ A game with a `main.lua` in `Source` can call Blood functions registered with `p
 
 Run the first two after changing the library, or updating Blood or the SDK. The device run takes about 40 seconds. It installs a test game, runs it, and removes it and its data again.
 
-[`examples/selftest`](examples/selftest) makes 152 checks and calls 438 of the 613 C functions behind the bindings. All of them pass in the Simulator and on a Playdate. `examples/selftest/coverage.py -v` lists what isn't called.
+[`examples/selftest`](examples/selftest) makes 155 checks and calls 438 of the 613 C functions behind the bindings. All of them pass in the Simulator and on a Playdate. `examples/selftest/coverage.py -v` lists what isn't called.
 
 The rest compile against the SDK's headers for both targets. Apart from networking, below, these are the big groups that no test runs:
 
