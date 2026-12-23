@@ -1,6 +1,6 @@
 Package {
     name: "bloodstream"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "bloodstream.main"
     deps: [Dep { name: "playdate", source: .Path { path: "../../playdate" }, allow_ffi: true }]
     ffi: Ffi { symbols: ["pd_game_*"] }

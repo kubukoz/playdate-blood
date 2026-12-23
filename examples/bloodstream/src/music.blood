@@ -1,0 +1,162 @@
+namespace bloodstream
+
+// Dark synthwave in D minor, played live at a steady 112 beats a minute. Each beat has four steps,
+// each bar four beats. Times are in samples, 44,100 a second, by the console's audio clock.
+
+const BAR: u32 = 16
+const STEP: u32 = 5906
+/// How far ahead notes are scheduled: longer than a frame, shorter than a step.
+const AHEAD: u32 = 2646
+/// A step in seconds, for how long notes last.
+const STEP_SECONDS: f32 = 0.134
+
+/// The bass note of each bar, as MIDI notes: Dm, B flat, Gm, A.
+const ROOTS: [i32; 8] = [38, 38, 34, 34, 31, 31, 33, 33]
+/// Half steps above the root, for each step of a bar.
+const BASS: [i32; 16] = [0, 0, 12, 0, 0, 12, 0, 0, 12, 0, 0, 12, 0, 12, 7, 12]
+/// Two notes for each bar.
+const LEAD: [i32; 16] = [74, 77, 76, 69, 74, 70, 77, 74, 70, 74, 79, 77, 76, 73, 76, 81]
+
+/// Keeps time.
+@repr(C) @derive(Copy)
+pub struct Steps {
+    /// The next step to schedule, counted from the start of the music.
+    pub next: u32
+    /// When it's due.
+    pub at: u32
+}
+
+@derive(Copy)
+pub struct Step {
+    pub number: u32
+    pub at: u32
+}
+
+/// The step to schedule now, if any. Call it every frame.
+@overflow(wrap)
+pub fn Steps.advance(mut s: Steps, now: u32, restart: bool) -> Option<Step> {
+    if restart { s.next = 0 }
+    // After a pause, go on from here instead of catching up.
+    if restart || s.at - now + STEP > STEP * 2 + AHEAD { s.at = now }
+    // Adding a step keeps this positive when it's a little late.
+    if s.at - now + STEP > STEP + AHEAD { return .None }
+    let step = Step { number: s.next, at: s.at }
+    s.next += 1
+    s.at += STEP
+    .Some(step)
+}
+
+@repr(C)
+pub struct Music {
+    pub steps: Steps
+    /// When the last kick was due.
+    pub kicked: u32
+    /// Two synths take turns, so that a note can be scheduled while another ends.
+    pub bass: [playdate.Synth; 2]
+    /// A thump, and a knock that a small speaker can play too.
+    pub kick: [playdate.Synth; 2]
+    pub snare: playdate.Synth
+    pub hat: playdate.Synth
+    /// Slightly out of tune with each other.
+    pub lead: [playdate.Synth; 2]
+    pub filter: playdate.TwoPoleFilter
+    pub bass_channel: playdate.Channel
+}
+
+fn voice(channel: playdate.Channel, wave: playdate.Waveform, decay: f32, sustain: f32, release: f32) -> playdate.Synth needs { playdate.Api } {
+    let s = playdate.Synths.new()
+    playdate.Synths.set_waveform(s, wave)
+    playdate.Synths.set_attack_time(s, 0.002)
+    playdate.Synths.set_decay_time(s, decay)
+    playdate.Synths.set_sustain_level(s, sustain)
+    playdate.Synths.set_release_time(s, release)
+    let _ = playdate.Channels.add_source(channel, s.source())
+    s
+}
+
+fn drum(channel: playdate.Channel, wave: playdate.Waveform, decay: f32) -> playdate.Synth needs { playdate.Api } {
+    let s = voice(channel, wave, decay, 0.0, 0.03)
+    // Starts an octave up, and drops at once.
+    let drop = playdate.Envelopes.new(0.0, decay / 3.0, 0.0, 0.0)
+    playdate.Synths.set_frequency_modulator(s, drop.value())
+    s
+}
+
+pub fn Music.new() -> Music needs { playdate.Api } {
+    let low = playdate.Channels.new()
+    let drive = playdate.Overdrives.new()
+    playdate.Overdrives.set_gain(drive, 3.0)
+    playdate.Overdrives.set_limit(drive, 0.6)
+    let filter = playdate.TwoPoleFilters.new()
+    playdate.TwoPoleFilters.set_type(filter, .LowPass)
+    playdate.TwoPoleFilters.set_frequency(filter, 500.0)
+    playdate.TwoPoleFilters.set_resonance(filter, 0.4)
+    let _ = playdate.Channels.add_effect(low, drive.effect())
+    let _ = playdate.Channels.add_effect(low, filter.effect())
+    playdate.Channels.set_volume(low, 0.45)
+
+    let drums = playdate.Channels.new()
+    playdate.Channels.set_volume(drums, 0.7)
+
+    let high = playdate.Channels.new()
+    let echo = playdate.DelayLines.new(STEP.to_i32() * 3, false)
+    playdate.DelayLines.set_feedback(echo, 0.45)
+    playdate.Effects.set_mix(echo.effect(), 0.35)
+    let _ = playdate.Channels.add_effect(high, echo.effect())
+    playdate.Channels.set_volume(high, 0.6)
+
+    Music {
+        steps: Steps { next: 0, at: 0 }
+        kicked: 0
+        bass: [voice(low, .Sawtooth, 0.12, 0.5, 0.03), voice(low, .Sawtooth, 0.12, 0.5, 0.03)]
+        kick: [drum(drums, .Sine, 0.22), drum(drums, .Triangle, 0.05)]
+        // A long, flat tail cut short, like the gated reverb of the 80s.
+        snare: voice(drums, .Noise, 0.08, 0.45, 0.02)
+        hat: voice(drums, .Noise, 0.03, 0.0, 0.01)
+        lead: [voice(high, .Sawtooth, 0.4, 0.5, 0.3), voice(high, .Sawtooth, 0.4, 0.5, 0.3)]
+        filter
+        bass_channel: low
+    }
+}
+
+/// Plays what's due. The title has only the pulse of the bass, and a flatline is silent.
+@overflow(wrap)
+pub fn Music.play(mut m: Music, w: World) needs { playdate.Api } {
+    let now = playdate.Sound.time()
+    let step = m.steps.advance(now, w.events.started)
+    if w.mode == Mode.Over { return }
+    let playing = w.mode == Mode.Playing
+    // The bass gets brighter as the charge fills, and makes room for each kick.
+    let open: f32 = if playing { 1000.0 + 350.0 * w.charge.to_f32() } else { 500.0 }
+    playdate.TwoPoleFilters.set_frequency(m.filter, open)
+    let since = now - m.kicked
+    let duck: f32 = if since < 8820 { 1.0 - since.to_f32() / 8820.0 } else { 0.0 }
+    playdate.Channels.set_volume(m.bass_channel, 0.42 - 0.2 * duck)
+
+    let .Some(s) = step else { return }
+    let at = s.at
+    let place = (s.number % BAR).to_u64()
+    let bar = s.number / BAR
+    let turn = (s.number % 2).to_u64()
+
+    if playing && place % 4 == 0 {
+        m.kicked = at
+        playdate.Synths.play_note(m.kick[0], 52.0, 1.0, 0.2, at)
+        playdate.Synths.play_note(m.kick[1], 190.0, 0.6, 0.05, at)
+    }
+
+    let root = ROOTS[(bar % 8).to_u64()]
+    let accent: f32 = if place % 4 == 0 { 0.9 } else { 0.65 }
+    playdate.Synths.play_midi_note(m.bass[turn], (root + BASS[place]).to_f32(), accent, STEP_SECONDS * 0.7, at)
+    if !playing { return }
+
+    let fill = bar % 8 == 7 && place >= 12
+    if bar >= 2 && (place % 8 == 4 || fill) { playdate.Synths.play_note(m.snare, 1000.0, 0.7, 0.13, at) }
+    if bar >= 4 && place % 4 == 2 { playdate.Synths.play_note(m.hat, 6000.0, 0.25, 0.03, at) }
+    // The melody rests for every other round of the chords.
+    if bar % 16 >= 8 && place % 8 == 0 {
+        let note = LEAD[(bar % 8).to_u64() * 2 + place / 8].to_f32()
+        playdate.Synths.play_midi_note(m.lead[0], note - 0.06, 0.4, STEP_SECONDS * 6.0, at)
+        playdate.Synths.play_midi_note(m.lead[1], note + 0.06, 0.4, STEP_SECONDS * 6.0, at)
+    }
+}

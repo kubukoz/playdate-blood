@@ -244,11 +244,6 @@ pub fn World.draw(w: World, kit: Kit, docked: bool) needs { playdate.Graphics } 
 
 pub fn World.play_sounds(w: World, mut kit: Kit) needs { playdate.Files, playdate.Sound, playdate.Synths } {
     let e = w.events
-    let quiet: f32 = if w.mode == Mode.Title { 0.4 } else { 1.0 }
-    if w.mode != Mode.Over {
-        if e.lub { kit.note(.Thump, 58.0, 0.7 * quiet, 0.09, 0.0) }
-        if e.dub { kit.note(.Thump, 46.0, 0.5 * quiet, 0.12, 0.0) }
-    }
     if e.started { kit.save_best(w.best) }
     if w.mode == Mode.Title { return }
     if e.ate {

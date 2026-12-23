@@ -4,7 +4,7 @@ A Playdate game written in Blood, and an example of using [the library](../../RE
 
 ![The autopilot playing Bloodstream](docs/bloodstream.gif)
 
-You are a white blood cell racing down an artery. The crank is your position on the vessel wall, and the heartbeat sets the pace.
+You are a white blood cell racing down an artery. The crank is your position on the vessel wall, and the heartbeat sets the pace. A darksynth beat plays along, and its bass gets brighter as you charge up.
 
 - **Eat viruses.** Each one in a row is worth more, up to ×9. Miss one and the combo is gone.
 - **Dodge plaque.** Three hits and you flatline.
@@ -17,7 +17,7 @@ Steer with the crank, or with left and right on the D-pad. A starts the game and
 
 ## Tiny and quick
 
-**The whole game is 14,318 bytes on the device.** That's `pdex.bin`, compressed by the SDK's `pdc`: code, runtime and graphics, since everything is drawn in code. The GIF above is 75 times bigger.
+**The game itself is 15,767 bytes on the device.** That's `pdex.bin`, compressed by the SDK's `pdc`: code, runtime, graphics and music, since everything is drawn and played in code. The launcher's animated card and other pictures add 108 KB. The GIF above is 68 times bigger.
 
 After a one-line edit it builds in 1.0 s for the Simulator, 3.3 s for the device, or 4.0 s for both. These are medians of three runs on a busy M1 Max.
 
@@ -33,5 +33,7 @@ tools/gif.sh                # record the GIF above again
 | --- | --- |
 | `src/world.blood` | The rules: movement, waves, collisions, scoring, autopilot |
 | `src/draw.blood` | Drawing, and which sounds to play |
+| `src/music.blood` | The music: notes, instruments and timing |
 | `src/kit.blood` | Fonts, synths, shades and the saved score |
 | `src/main.blood` | The functions the library calls |
+| `tools/art.py` | Draws the launcher's icon and card, and the splash, into `Source/launcher` |

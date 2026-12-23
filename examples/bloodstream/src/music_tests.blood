@@ -1,0 +1,36 @@
+namespace bloodstream
+
+test "steps come once each, evenly, whatever the frames do" {
+    let s = Steps { next: 0, at: 0 }
+    // The clock wraps around on the way.
+    let now: u32 = 4294900000
+    let _ = s.advance(now, true)
+    for i in 1..400 {
+        let due = add(4294900000, i.to_u32() * STEP)
+        let tries: u32 = 0
+        loop {
+            // Frames of 11 to 45 ms.
+            now = add(now, 500 + (i.to_u32() * 7 + tries * 13) % 4 * 500)
+            tries += 1
+            assert tries < 20
+            if s.advance(now, false) is .Some(step) {
+                assert step.number == i.to_u32()
+                assert step.at == due
+                break
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+fn add(a: u32, b: u32) -> u32 { a + b }
+
+test "the music goes on after a pause, and starts over with a run" {
+    let s = Steps { next: 40, at: 1000 }
+    let .Some(late) = s.advance(9000000, false) else { assert false; return }
+    assert late.number == 40
+    assert late.at == 9000000
+    let .Some(first) = s.advance(9000100, true) else { assert false; return }
+    assert first.number == 0
+    assert first.at == 9000100
+}

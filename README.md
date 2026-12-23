@@ -4,7 +4,7 @@ Write [Playdate](https://play.date) games in [Blood](https://github.com/anomalyc
 
 [![The autopilot playing Bloodstream](examples/bloodstream/docs/bloodstream.gif)](examples/bloodstream)
 
-That's **[Bloodstream](examples/bloodstream)**, which runs on a real Playdate and fits in 14 KB.
+That's **[Bloodstream](examples/bloodstream)**, which runs on a real Playdate and whose code fits in 16 KB.
 
 ## Start a game
 

@@ -6,7 +6,7 @@ const WHITE: i32 = 16
 
 /// Which synths play a note.
 @repr(C, u8) @derive(Copy, Eq)
-pub enum Voice { Thump, Blip, Noise }
+pub enum Voice { Blip, Noise }
 
 /// What the game holds on to from the Playdate: fonts, synths and the best score on disk.
 @repr(C)
@@ -14,7 +14,7 @@ pub struct Kit {
     pub small: playdate.Font
     pub large: playdate.Font
     /// Two synths for each voice, taking turns.
-    pub synths: [playdate.Synth; 6]
+    pub synths: [playdate.Synth; 4]
     pub turn: u32
     pub saved_best: i32
 }
@@ -39,7 +39,6 @@ pub fn Kit.new() -> Kit needs { playdate.Api } {
         small: playdate.Graphics.load_font("/System/Fonts/Asheville-Sans-14-Bold.pft")
         large: playdate.Graphics.load_font("/System/Fonts/Roobert-24-Medium.pft")
         synths: [
-            new_synth(.Sine, 0.12), new_synth(.Sine, 0.12)
             new_synth(.Triangle, 0.08), new_synth(.Triangle, 0.08)
             new_synth(.Noise, 0.08), new_synth(.Noise, 0.08)
         ]
@@ -56,7 +55,7 @@ pub fn Kit.save_best(mut k: Kit, score: i32) needs { playdate.Files } {
 }
 
 pub fn Kit.note(mut k: Kit, voice: Voice, hz: f32, volume: f32, seconds: f32, delay: f32) needs { playdate.Synths, playdate.Sound } {
-    let first: u64 = match voice { .Thump => 0, .Blip => 2, .Noise => 4 }
+    let first: u64 = match voice { .Blip => 0, .Noise => 2 }
     k.turn ^= 1
     let at: u32 = if delay > 0.0 { playdate.Sound.time() + (delay * 44100.0).to_u32() } else { 0 }
     playdate.Synths.play_note(k.synths[first + k.turn.to_u64()], hz, volume, seconds, at)

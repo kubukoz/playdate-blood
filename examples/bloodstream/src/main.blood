@@ -5,6 +5,7 @@ namespace bloodstream
 pub struct Game {
     pub world: World
     pub kit: Kit
+    pub music: Music
     /// The autopilot plays, at a steady 30 frames a second. tools/gif.sh asks for it.
     pub autoplay: bool
     pub frames: u32
@@ -22,6 +23,7 @@ pub fn start(mut game: Game) needs { playdate.Api } {
     let seed = if autoplay { seed_byte[0].to_u32() % 48 } else { playdate.System.seconds_since_epoch(mut milliseconds) }
     game.world = World.new(seed, if autoplay { 0 } else { kit.saved_best })
     game.kit = kit
+    game.music = Music.new()
     game.autoplay = autoplay
     // Time is simulated on autopilot, so go as fast as possible.
     playdate.Display.set_refresh_rate(if autoplay { 0.0 } else { 50.0 })
@@ -42,6 +44,7 @@ pub fn update(mut game: Game) -> bool needs { playdate.Api } {
     }
     game.world.draw(game.kit, docked)
     game.world.play_sounds(mut game.kit)
+    game.music.play(game.world)
     true
 }
 
@@ -61,7 +64,7 @@ fn read_input(docked: bool) -> Input needs { playdate.System } {
 /// Never runs. A device build keeps only what `main` reaches, so this reaches every export.
 pub fn main() -> u8 {
     provide { playdate.Api } {
-        let game = Game { world: World.new(1, 0), kit: Kit.new(), autoplay: false, frames: 0 }
+        let game = Game { world: World.new(1, 0), kit: Kit.new(), music: Music.new(), autoplay: false, frames: 0 }
         start(mut game)
         if update(mut game) && size() > 0 { 0 } else { 1 }
     }

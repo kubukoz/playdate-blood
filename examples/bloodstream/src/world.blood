@@ -41,8 +41,6 @@ pub struct Events {
     pub hurt: bool
     pub healed: bool
     pub burst: bool
-    pub lub: bool
-    pub dub: bool
     pub started: bool
     pub died: bool
 }
@@ -77,7 +75,7 @@ pub struct World {
 pub const NOTHING: Thing = Thing { kind: Kind.Empty, z: 0.0, angle: 0.0, half: 0.0 }
 pub const QUIET: Events = Events {
     ate: false, hurt: false, healed: false, burst: false
-    lub: false, dub: false, started: false, died: false
+    started: false, died: false
 }
 
 pub fn World.new(seed: u32, best: i32) -> World {
@@ -221,13 +219,10 @@ fn World.release(mut w: World) {
 }
 
 fn World.heartbeat(mut w: World, dt: f32) {
-    let before = w.beat
     let bpm = std.f32.min(72.0 + w.time * 0.8, 150.0)
     w.beat += dt * bpm / 60.0
-    if before < 0.3 && w.beat >= 0.3 { w.events.dub = true }
     if w.beat >= 1.0 {
         w.beat -= 1.0
-        w.events.lub = true
         w.pulse = 1.0
     }
     w.pulse = std.f32.max(w.pulse - dt * 2.5, 0.0)
