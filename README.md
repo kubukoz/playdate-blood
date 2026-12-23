@@ -13,7 +13,21 @@ You are a white blood cell racing down an artery. The crank is your position on 
 
 Steer with the crank, or with left and right on the D-pad. A starts the game and releases the charge; B does the same.
 
-It runs on a real Playdate as well as in Playdate Simulator.
+It runs on a real Playdate as well as in Playdate Simulator. **[Download it](https://github.com/kubukoz/playdate-blood/releases/latest)**, unzip it, and either open it in the Simulator or [sideload it](https://play.date/account/sideload/).
+
+## Tiny and quick
+
+**The whole game is 12,107 bytes on the device.** That's `pdex.bin`, compressed by the SDK's `pdc`: code, runtime and graphics, since everything is drawn in code. The GIF above is 89 times bigger.
+
+It never allocates from the heap, and it builds about as fast as you can say "bloodstream":
+
+| Build | From scratch | After a one-line edit |
+| --- | --- | --- |
+| Simulator | 1.4 s | 0.8 s |
+| Device | 2.8 s | 2.7 s |
+| Both | 3.7 s | 3.9 s |
+
+These are medians of three `./build.sh` runs on a busy M1 Max. "From scratch" is a fresh clone with Blood's object cache off, though Blood's standard library comes precompiled. Device builds gain little from caching because the script always recompiles all the retargeted IR.
 
 ## Build
 
