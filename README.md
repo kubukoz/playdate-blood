@@ -33,7 +33,7 @@ A game can also depend on this repository, without a copy of the library. In its
 ```blood
 deps: [Dep {
     name: "playdate"
-    source: .Git { url: "https://github.com/kubukoz/playdate-blood", rev: "d4c2ed634a70813dec787185057c82029ca69692", path: "playdate" }
+    source: .Git { url: "https://github.com/kubukoz/playdate-blood", tag: "v0.2.0", path: "playdate" }
     allow_ffi: true
 }]
 ```
@@ -41,7 +41,7 @@ deps: [Dep {
 Then, in the game's folder:
 
 ```sh
-blood pkg lock     # writes package.lock; run it again after changing `rev`
+blood pkg lock     # writes package.lock; run it again after changing `tag`
 blood pkg fetch    # downloads the library into .blood/pkgs
 "$(blood pkg info playdate | sed -n 's/^ *cached: *//p')/build.sh"
 ```
