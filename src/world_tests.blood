@@ -1,0 +1,81 @@
+namespace bloodstream
+
+const IDLE: Input = Input { crank: 0.0, docked: true, steer: 0.0, press: false }
+const DT: f32 = 0.033333335
+
+test "sine is close enough" {
+    assert abs(sin(0.0)) < 0.002
+    assert abs(sin(PI / 6.0) - 0.5) < 0.002
+    assert abs(sin(PI / 2.0) - 1.0) < 0.002
+    assert abs(cos(PI) + 1.0) < 0.002
+    assert abs(sin(-100.0) - 0.50636566) < 0.002
+}
+
+test "turn takes the short way round" {
+    assert abs(turn(0.1, TAU - 0.1) + 0.2) < 0.001
+    assert abs(turn(TAU - 0.1, 0.1) - 0.2) < 0.001
+}
+
+test "eating viruses builds a combo and missing one drops it" {
+    let w = World.new(1, 0)
+    w.restart(Mode.Playing)
+    w.meet(Thing { kind: Kind.Virus, z: 1.0, angle: w.angle, half: 0.24 })
+    w.meet(Thing { kind: Kind.Virus, z: 1.0, angle: w.angle, half: 0.24 })
+    assert w.score == 30
+    assert w.combo == 2
+    w.meet(Thing { kind: Kind.Virus, z: 1.0, angle: w.angle + PI, half: 0.24 })
+    assert w.combo == 0
+    assert w.lives == MAX_LIVES
+}
+
+test "plaque costs one life, then leaves time to recover" {
+    let w = World.new(1, 0)
+    w.restart(Mode.Playing)
+    let wall = Thing { kind: Kind.Plaque, z: 1.0, angle: w.angle, half: 0.5 }
+    w.meet(wall)
+    w.meet(wall)
+    assert w.lives == MAX_LIVES - 1
+}
+
+test "losing the last life ends the run and keeps the best score" {
+    let w = World.new(1, 40)
+    w.restart(Mode.Playing)
+    w.score = 70
+    w.lives = 1
+    w.meet(Thing { kind: Kind.Plaque, z: 1.0, angle: w.angle, half: 0.5 })
+    assert w.mode == Mode.Over
+    assert w.best == 70
+}
+
+test "a full charge clears the vessel" {
+    let w = World.new(1, 0)
+    w.restart(Mode.Playing)
+    w.charge = FULL_CHARGE
+    w.next_wave = 1000.0
+    w.spawn(Kind.Plaque, 8.0, 0.0, 3.0)
+    w.tick(Input { press: true, ..IDLE }, DT)
+    assert w.events.burst
+    for _ in 0..12 { w.tick(IDLE, DT) }
+    assert w.things[0].kind == Kind.Empty
+    assert w.lives == MAX_LIVES
+}
+
+test "every wave can be survived with D-pad steering" {
+    for seed in 1..9 {
+        let w = World.new(seed.to_u32(), 0)
+        w.restart(Mode.Playing)
+        for _ in 0..3600 {
+            let target = w.pilot()
+            w.steer_to(target, 4.5 * DT)
+            w.tick(IDLE, DT)
+        }
+        assert w.mode == Mode.Playing
+    }
+}
+
+test "standing still does not last" {
+    let w = World.new(7, 0)
+    w.restart(Mode.Playing)
+    for _ in 0..3600 { w.tick(IDLE, DT) }
+    assert w.mode == Mode.Over
+}

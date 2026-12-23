@@ -1,0 +1,324 @@
+namespace bloodstream
+
+pub const MAX_THINGS: u64 = 32
+/// Where waves appear. The player sits at depth 1.
+pub const FAR: f32 = 13.0
+pub const MAX_LIVES: i32 = 3
+pub const FULL_CHARGE: i32 = 8
+pub const PLAYER_HALF: f32 = 0.2
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Mode { Title, Playing, Over }
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Kind { Empty, Virus, Plaque, Oxygen }
+
+/// Something stuck to the vessel wall, sliding towards the player.
+@repr(C) @derive(Copy)
+pub struct Thing {
+    pub kind: Kind
+    pub z: f32
+    pub angle: f32
+    /// Half of the arc it covers, in radians.
+    pub half: f32
+}
+
+/// What the player did this frame.
+@derive(Copy)
+pub struct Input {
+    /// Crank angle in radians; ignored while docked.
+    pub crank: f32
+    pub docked: bool
+    /// D-pad: -1, 0 or 1.
+    pub steer: f32
+    pub press: bool
+}
+
+/// What happened this frame, for sound and effects.
+@repr(C) @derive(Copy)
+pub struct Events {
+    pub ate: bool
+    pub hurt: bool
+    pub healed: bool
+    pub burst: bool
+    pub lub: bool
+    pub dub: bool
+    pub started: bool
+    pub died: bool
+}
+
+/// The whole game: flat and free of heap storage, so the host can own the bytes.
+@repr(C)
+pub struct World {
+    pub mode: Mode
+    pub rng: u32
+    pub time: f32
+    pub mode_time: f32
+    pub distance: f32
+    pub angle: f32
+    pub beat: f32
+    /// 1 on each heartbeat, decaying to 0.
+    pub pulse: f32
+    pub shake: f32
+    pub invulnerable: f32
+    /// Depth of the expanding antibody wave; 0 when there is none.
+    pub burst_z: f32
+    pub next_wave: f32
+    pub gap: f32
+    pub lives: i32
+    pub score: i32
+    pub best: i32
+    pub combo: i32
+    pub charge: i32
+    pub events: Events
+    pub things: [Thing; 32]
+}
+
+pub const NOTHING: Thing = Thing { kind: Kind.Empty, z: 0.0, angle: 0.0, half: 0.0 }
+pub const QUIET: Events = Events {
+    ate: false, hurt: false, healed: false, burst: false
+    lub: false, dub: false, started: false, died: false
+}
+
+pub fn World.new(seed: u32, best: i32) -> World {
+    World {
+        mode: Mode.Title
+        rng: if seed == 0 { 0xB100D } else { seed }
+        time: 0.0, mode_time: 0.0, distance: 0.0
+        angle: PI / 2.0, beat: 0.0, pulse: 0.0, shake: 0.0
+        invulnerable: 0.0, burst_z: 0.0, next_wave: 4.0, gap: PI / 2.0
+        lives: MAX_LIVES, score: 0, best, combo: 0, charge: 0
+        events: QUIET
+        things: [NOTHING; 32]
+    }
+}
+
+/// Resets a run, keeping the best score and the random stream.
+pub fn World.restart(mut w: World, mode: Mode) {
+    w.mode = mode
+    w.time = 0.0
+    w.mode_time = 0.0
+    w.next_wave = w.distance + 4.0
+    w.invulnerable = 0.0
+    w.burst_z = 0.0
+    w.lives = MAX_LIVES
+    w.score = 0
+    w.combo = 0
+    w.charge = 0
+    for i in 0..MAX_THINGS { w.things[i] = NOTHING }
+}
+
+/// A uniform value in `0..1` (xorshift32).
+@overflow(wrap)
+pub fn World.random(mut w: World) -> f32 {
+    let x = w.rng
+    x ^= x << 13
+    x ^= x >> 17
+    x ^= x << 5
+    w.rng = x
+    (x >> 8).to_f32() / 16777216.0
+}
+
+pub fn World.speed(w: World) -> f32 {
+    let base = std.f32.min(3.4 + w.time * 0.045, 8.0)
+    base * (0.85 + 0.45 * w.pulse)
+}
+
+pub fn World.spawn(mut w: World, kind: Kind, z: f32, angle: f32, half: f32) {
+    for i in 0..MAX_THINGS {
+        if w.things[i].kind == Kind.Empty {
+            w.things[i] = Thing { kind, z, angle: wrap_angle(angle), half }
+            return
+        }
+    }
+}
+
+/// Adds the next obstacle pattern at the far end and books the one after it.
+pub fn World.spawn_wave(mut w: World) {
+    let roll = w.random()
+    let side = if w.random() < 0.5 { -1.0 } else { 1.0 }
+    let gap = wrap_angle(w.gap + side * (0.6 + 1.6 * w.random()))
+    let hard = std.f32.min(w.time / 90.0, 1.0)
+    let length: f32 = 0.0
+    if roll < 0.42 {
+        // A wall with one way through, and a snack in the opening.
+        let open = 0.95 - 0.3 * hard
+        w.spawn(Kind.Plaque, FAR, gap + PI, PI - open)
+        if w.random() < 0.6 { w.spawn(Kind.Virus, FAR + 0.6, gap, 0.24) }
+        length = 0.6
+    } else if roll < 0.62 {
+        // Two deposits facing each other.
+        let half = 0.55 + 0.3 * hard
+        w.spawn(Kind.Plaque, FAR, gap + PI / 2.0, half)
+        w.spawn(Kind.Plaque, FAR, gap - PI / 2.0, half)
+        w.spawn(Kind.Virus, FAR + 0.8, gap, 0.24)
+        length = 0.8
+    } else if roll < 0.94 || w.lives == MAX_LIVES {
+        // A string of viruses winding along the wall.
+        for i in 0..5 {
+            let k = i.to_f32()
+            w.spawn(Kind.Virus, FAR + k * 0.7, gap + side * k * 0.32, 0.24)
+        }
+        gap = wrap_angle(gap + side * 1.28)
+        length = 2.8
+    } else {
+        w.spawn(Kind.Oxygen, FAR, gap, 0.3)
+    }
+    w.gap = gap
+    w.next_wave = w.distance + length + 4.2 - 0.9 * hard
+}
+
+/// The player at depth 1 meets `thing`.
+fn World.meet(mut w: World, thing: Thing) {
+    let touching = abs(turn(w.angle, thing.angle)) < thing.half + PLAYER_HALF
+    match thing.kind {
+        .Virus => {
+            if touching { w.eat() } else { w.combo = 0 }
+        }
+        .Plaque => {
+            // The cell is squishy: it can overlap an edge a little before it hurts.
+            let hit = abs(turn(w.angle, thing.angle)) < thing.half + PLAYER_HALF * 0.4
+            if hit { w.hurt() } else { w.score += 5 }
+        }
+        .Oxygen => {
+            if touching && w.lives < MAX_LIVES {
+                w.lives += 1
+                w.events.healed = true
+            }
+        }
+        .Empty => {}
+    }
+}
+
+fn World.eat(mut w: World) {
+    w.combo = std.num.min(w.combo + 1, 9)
+    w.charge = std.num.min(w.charge + 1, FULL_CHARGE)
+    w.score += 10 * w.combo
+    w.events.ate = true
+}
+
+fn World.hurt(mut w: World) {
+    if w.invulnerable > 0.0 { return }
+    w.combo = 0
+    w.lives -= 1
+    w.invulnerable = 1.6
+    w.shake = 1.0
+    w.events.hurt = true
+    if w.lives <= 0 {
+        w.events.died = true
+        w.best = std.num.max(w.best, w.score)
+        w.mode = Mode.Over
+        w.mode_time = 0.0
+    }
+}
+
+/// Releases a full charge: a wave that dissolves everything it passes.
+fn World.release(mut w: World) {
+    if w.charge < FULL_CHARGE { return }
+    w.charge = 0
+    w.burst_z = 1.0
+    w.events.burst = true
+}
+
+fn World.heartbeat(mut w: World, dt: f32) {
+    let before = w.beat
+    let bpm = std.f32.min(72.0 + w.time * 0.8, 150.0)
+    w.beat += dt * bpm / 60.0
+    if before < 0.3 && w.beat >= 0.3 { w.events.dub = true }
+    if w.beat >= 1.0 {
+        w.beat -= 1.0
+        w.events.lub = true
+        w.pulse = 1.0
+    }
+    w.pulse = std.f32.max(w.pulse - dt * 2.5, 0.0)
+}
+
+/// Slides everything towards the player, resolving whatever arrives.
+fn World.flow(mut w: World, dt: f32) {
+    let step = w.speed() * dt
+    w.distance += step
+    if w.burst_z > 0.0 {
+        w.burst_z += 26.0 * dt
+        if w.burst_z > FAR { w.burst_z = 0.0 }
+    }
+    for i in 0..MAX_THINGS {
+        let thing = w.things[i]
+        if thing.kind == Kind.Empty { continue }
+        let before = thing.z
+        thing.z -= step
+        if before > 1.0 && thing.z <= 1.0 && w.mode != Mode.Over { w.meet(thing) }
+        let eaten = thing.kind != Kind.Plaque && before > 1.0 && thing.z <= 1.0
+            && abs(turn(w.angle, thing.angle)) < thing.half + PLAYER_HALF
+        if w.burst_z > thing.z && thing.kind != Kind.Oxygen {
+            if thing.z > 1.0 { w.score += 5 }
+            thing = NOTHING
+        }
+        if eaten || thing.z < 0.45 { thing = NOTHING }
+        w.things[i] = thing
+    }
+    if w.distance >= w.next_wave && w.mode != Mode.Over { w.spawn_wave() }
+}
+
+/// Where a careful player would steer: the demo behind the title, and the fairness tests.
+pub fn World.pilot(w: World) -> f32 {
+    let nearest: f32 = 99.0
+    let target = w.angle
+    for i in 0..MAX_THINGS {
+        let thing = w.things[i]
+        if thing.kind == Kind.Empty || thing.z <= 1.0 || thing.z >= nearest { continue }
+        if thing.kind == Kind.Plaque {
+            let away = turn(thing.angle, w.angle)
+            let safe = thing.half + PLAYER_HALF * 1.5
+            if abs(away) < safe {
+                nearest = thing.z
+                target = thing.angle + (if away < 0.0 { -safe } else { safe })
+            }
+        } else {
+            nearest = thing.z
+            target = thing.angle
+        }
+    }
+    wrap_angle(target)
+}
+
+/// Turns towards `target` by at most `limit` radians.
+pub fn World.steer_to(mut w: World, target: f32, limit: f32) {
+    w.angle = wrap_angle(w.angle + std.f32.clamp(turn(w.angle, target), -limit, limit))
+}
+
+/// Advances the game by `dt` seconds.
+pub fn World.tick(mut w: World, input: Input, dt: f32) {
+    w.events = QUIET
+    w.time += dt
+    w.mode_time += dt
+    w.shake = std.f32.max(w.shake - dt * 2.5, 0.0)
+    w.invulnerable = std.f32.max(w.invulnerable - dt, 0.0)
+    w.random()
+    match w.mode {
+        .Title => {
+            let target = w.pilot()
+            w.steer_to(target, 5.0 * dt)
+            w.lives = MAX_LIVES
+            if input.press {
+                w.restart(Mode.Playing)
+                w.events.started = true
+            }
+        }
+        .Playing => {
+            if input.steer != 0.0 {
+                w.angle = wrap_angle(w.angle + input.steer * 4.5 * dt)
+            } else if !input.docked {
+                w.steer_to(input.crank, 16.0 * dt)
+            }
+            if input.press { w.release() }
+        }
+        .Over => {
+            if input.press && w.mode_time > 0.7 {
+                w.restart(Mode.Playing)
+                w.events.started = true
+            }
+        }
+    }
+    w.heartbeat(dt)
+    w.flow(dt)
+}

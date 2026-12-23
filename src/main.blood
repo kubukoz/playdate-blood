@@ -1,0 +1,39 @@
+namespace bloodstream
+
+/// Bytes the host must set aside for a `World`.
+@export("bs_world_size")
+pub fn world_size() -> u32 { std.mem.size_of<World>().to_u32() }
+
+@export("bs_start")
+pub fn start(mut worlds: [World], seed: u32, best: i32) {
+    worlds[0] = World.new(seed, best)
+}
+
+/// One frame. `crank` is in degrees with 0 at the top, as the Playdate reports it.
+@export("bs_frame")
+pub fn frame(mut worlds: [World], crank: f32, docked: i32, steer: i32, press: i32, dt: f32) {
+    let input = Input {
+        crank: wrap_angle((crank - 90.0) * PI / 180.0)
+        docked: docked != 0
+        steer: steer.to_f32()
+        press: press != 0
+    }
+    provide { Pd } {
+        worlds[0].tick(input, dt)
+        worlds[0].draw(docked != 0)
+        worlds[0].play_sounds()
+    }
+}
+
+/// Where the autopilot would point the crank, in degrees. Only capture builds use it.
+@export("bs_pilot")
+pub fn pilot(worlds: [World]) -> f32 { worlds[0].pilot() * 180.0 / PI + 90.0 }
+
+/// Never runs on a Playdate. `blood build --emit ir` keeps only what a program entry reaches,
+/// so this one reaches every export the device needs.
+pub fn main() -> u8 {
+    let worlds: [World; 1] = [World.new(1, 0)]
+    start(mut worlds, 1, 0)
+    frame(mut worlds, 0.0, 1, 0, 0, 0.03)
+    if world_size() > 0 { 0 } else { 1 }
+}

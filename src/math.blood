@@ -1,0 +1,28 @@
+namespace bloodstream
+
+pub const TAU: f32 = 6.2831855
+pub const PI: f32 = 3.1415927
+
+/// `x` moved into `0..TAU`.
+pub fn wrap_angle(x: f32) -> f32 {
+    let r = x - std.f32.floor(x / TAU) * TAU
+    if r >= TAU { 0.0 } else { r }
+}
+
+/// The signed shortest turn from `a` to `b`, in `-PI..=PI`.
+pub fn turn(a: f32, b: f32) -> f32 {
+    let d = wrap_angle(b - a)
+    if d > PI { d - TAU } else { d }
+}
+
+pub fn abs(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+
+/// Sine to within 0.002, in single precision only: the Cortex-M7 in the Playdate
+/// has no double-precision FPU.
+pub fn sin(x: f32) -> f32 {
+    let a = turn(0.0, x)
+    let y = 1.2732395 * a - 0.40528473 * a * abs(a)
+    0.225 * (y * abs(y) - y) + y
+}
+
+pub fn cos(x: f32) -> f32 { sin(x + PI / 2.0) }

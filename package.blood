@@ -1,0 +1,6 @@
+Package {
+    name: "bloodstream"
+    version: "0.1.0"
+    entry: "bloodstream.main"
+    ffi: Ffi { symbols: ["pd_*", "bs_*"] }
+}
