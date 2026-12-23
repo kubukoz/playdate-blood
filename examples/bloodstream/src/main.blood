@@ -6,7 +6,7 @@ pub struct Game {
     pub world: World
     pub kit: Kit
     pub music: Music
-    /// The autopilot plays, at a steady 30 frames a second. tools/gif.sh asks for it.
+    /// The autopilot plays, at a steady 25 frames a second. tools/gif.sh asks for it.
     pub autoplay: bool
     pub frames: u32
 }
@@ -37,8 +37,8 @@ pub fn update(mut game: Game) -> bool needs { playdate.Api } {
     let docked = !game.autoplay && playdate.System.is_crank_docked()
     if game.autoplay {
         game.frames += 1
-        let input = Input { crank: wrap_angle(game.world.pilot()), docked: false, steer: 0.0, press: game.frames % 75 == 0 }
-        game.world.tick(input, 0.033333335)
+        if game.world.mode == Mode.Playing { game.world.glide(0.04) }
+        game.world.tick(Input { crank: 0.0, docked: true, steer: 0.0, press: game.frames % 60 == 0 }, 0.04)
     } else {
         game.world.tick(read_input(docked), dt)
     }

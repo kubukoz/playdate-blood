@@ -186,6 +186,12 @@ fn World.draw_hud(w: World, kit: Kit) needs { playdate.Graphics } {
         if i < w.lives { disc(x, 12, 7, WHITE) } else { ring(x, 12, 7, 1, WHITE) }
         if i < w.lives { disc(x, 12, 3, 8) }
     }
+    if w.haul_time > 0.0 {
+        let width: i32 = if w.haul >= 1000 { 60 } else if w.haul >= 100 { 48 } else { 36 }
+        rect(200 - width / 2, 0, width, 24, BLACK)
+        kit.text("+", 206 - width / 2, 4, .Left, false)
+        draw_number(kit, w.haul, 217 - width / 2, 4)
+    }
     // Antibody charge.
     rect(0, 218, 88, 22, BLACK)
     for i in 0..FULL_CHARGE {

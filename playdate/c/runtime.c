@@ -119,14 +119,14 @@ static int enter(entry what, uint32_t event, uint32_t arg) { return run(what, ev
 #endif
 
 #ifdef PDB_CAPTURE
-// Development aid: saves every other frame, raw and 1-bit, to `frames` in the data folder until
+// Development aid: saves every frame, raw and 1-bit, to `frames` in the data folder until
 // there have been PDB_CAPTURE, then makes a folder named `done`.
 static void capture(void) {
 	static SDFile* f;
 	static int n;
 	if (++n == 1) f = pd->file->open("frames", kFileWrite);
 	if (f == NULL || n > PDB_CAPTURE) return;
-	if (n % 2 == 0) pd->file->write(f, pd->graphics->getFrame(), LCD_ROWSIZE * LCD_ROWS);
+	pd->file->write(f, pd->graphics->getFrame(), LCD_ROWSIZE * LCD_ROWS);
 	if (n == PDB_CAPTURE) {
 		pd->file->close(f);
 		pd->file->mkdir("done");

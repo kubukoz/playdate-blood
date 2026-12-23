@@ -3,7 +3,7 @@ import struct
 import sys
 
 WIDTH, HEIGHT, STRIDE = 400, 240, 52
-DELAY = 7  # hundredths of a second; every other frame at 30 fps
+DELAY = 4  # hundredths of a second: 25 fps
 
 
 def lzw(pixels):

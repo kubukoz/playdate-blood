@@ -54,6 +54,8 @@ pub struct World {
     pub mode_time: f32
     pub distance: f32
     pub angle: f32
+    /// How fast the autopilot is turning, in radians a second.
+    pub turning: f32
     pub beat: f32
     /// 1 on each heartbeat, decaying to 0.
     pub pulse: f32
@@ -61,6 +63,9 @@ pub struct World {
     pub invulnerable: f32
     /// Depth of the expanding antibody wave; 0 when there is none.
     pub burst_z: f32
+    /// What the last burst scored, and how much longer to show it, in seconds.
+    pub haul: i32
+    pub haul_time: f32
     pub next_wave: f32
     pub gap: f32
     pub lives: i32
@@ -83,8 +88,8 @@ pub fn World.new(seed: u32, best: i32) -> World {
         mode: Mode.Title
         rng: if seed == 0 { 0xB100D } else { seed }
         time: 0.0, mode_time: 0.0, distance: 0.0
-        angle: PI / 2.0, beat: 0.0, pulse: 0.0, shake: 0.0
-        invulnerable: 0.0, burst_z: 0.0, next_wave: 4.0, gap: PI / 2.0
+        angle: PI / 2.0, turning: 0.0, beat: 0.0, pulse: 0.0, shake: 0.0
+        invulnerable: 0.0, burst_z: 0.0, haul: 0, haul_time: 0.0, next_wave: 4.0, gap: PI / 2.0
         lives: MAX_LIVES, score: 0, best, combo: 0, charge: 0
         events: QUIET
         things: [NOTHING; 32]
@@ -99,6 +104,8 @@ pub fn World.restart(mut w: World, mode: Mode) {
     w.next_wave = w.distance + 4.0
     w.invulnerable = 0.0
     w.burst_z = 0.0
+    w.haul = 0
+    w.haul_time = 0.0
     w.lives = MAX_LIVES
     w.score = 0
     w.combo = 0
@@ -189,10 +196,25 @@ fn World.meet(mut w: World, thing: Thing) {
 }
 
 fn World.eat(mut w: World) {
-    w.combo = std.num.min(w.combo + 1, 9)
     w.charge = std.num.min(w.charge + 1, FULL_CHARGE)
-    w.score += 10 * w.combo
+    w.score += w.bite()
+}
+
+/// Adds a virus to the combo, and returns what it's worth.
+fn World.bite(mut w: World) -> i32 {
+    w.combo = std.num.min(w.combo + 1, 9)
     w.events.ate = true
+    10 * w.combo
+}
+
+/// The burst reaches `kind`. Viruses count as eaten, but don't charge the next burst. Plaque is
+/// worth what dodging it is, times the combo.
+fn World.dissolve(mut w: World, kind: Kind) {
+    if w.mode != Mode.Playing { return }
+    let points = if kind == Kind.Virus { w.bite() } else { 5 * std.num.max(w.combo, 1) }
+    w.score += points
+    w.haul += points
+    w.haul_time = 1.2
 }
 
 fn World.hurt(mut w: World) {
@@ -215,6 +237,8 @@ fn World.release(mut w: World) {
     if w.charge < FULL_CHARGE { return }
     w.charge = 0
     w.burst_z = 1.0
+    w.haul = 0
+    w.haul_time = 0.0
     w.events.burst = true
 }
 
@@ -245,7 +269,7 @@ fn World.flow(mut w: World, dt: f32) {
         let eaten = thing.kind != Kind.Plaque && before > 1.0 && thing.z <= 1.0
             && abs(turn(w.angle, thing.angle)) < thing.half + PLAYER_HALF
         if w.burst_z > thing.z && thing.kind != Kind.Oxygen {
-            if thing.z > 1.0 { w.score += 5 }
+            if thing.z > 1.0 { w.dissolve(thing.kind) }
             thing = NOTHING
         }
         if eaten || thing.z < 0.45 { thing = NOTHING }
@@ -281,6 +305,13 @@ pub fn World.steer_to(mut w: World, target: f32, limit: f32) {
     w.angle = wrap_angle(w.angle + std.f32.clamp(turn(w.angle, target), -limit, limit))
 }
 
+/// Lets the pilot steer for a frame. It speeds up and slows down gently, to be nice to watch.
+pub fn World.glide(mut w: World, dt: f32) {
+    let wanted = std.f32.clamp(turn(w.angle, w.pilot()) * 8.0, -5.0, 5.0)
+    w.turning += std.f32.clamp(wanted - w.turning, -45.0 * dt, 45.0 * dt)
+    w.angle = wrap_angle(w.angle + w.turning * dt)
+}
+
 /// Advances the game by `dt` seconds.
 pub fn World.tick(mut w: World, input: Input, dt: f32) {
     w.events = QUIET
@@ -288,11 +319,11 @@ pub fn World.tick(mut w: World, input: Input, dt: f32) {
     w.mode_time += dt
     w.shake = std.f32.max(w.shake - dt * 2.5, 0.0)
     w.invulnerable = std.f32.max(w.invulnerable - dt, 0.0)
+    w.haul_time = std.f32.max(w.haul_time - dt, 0.0)
     w.random()
     match w.mode {
         .Title => {
-            let target = w.pilot()
-            w.steer_to(target, 5.0 * dt)
+            w.glide(dt)
             w.lives = MAX_LIVES
             if input.press {
                 w.restart(Mode.Playing)

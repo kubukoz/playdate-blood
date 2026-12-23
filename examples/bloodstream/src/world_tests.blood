@@ -60,6 +60,26 @@ test "a full charge clears the vessel" {
     assert w.lives == MAX_LIVES
 }
 
+test "a burst eats viruses and scores plaque by the combo" {
+    let w = World.new(1, 0)
+    w.restart(Mode.Playing)
+    w.charge = FULL_CHARGE
+    w.combo = 2
+    w.next_wave = 1000.0
+    w.spawn(Kind.Virus, 4.0, 0.0, 0.24)
+    w.spawn(Kind.Plaque, 7.0, 0.0, 0.5)
+    w.spawn(Kind.Virus, 10.0, 0.0, 0.24)
+    w.spawn(Kind.Oxygen, 10.5, 0.0, 0.3)
+    w.tick(Input { press: true, ..IDLE }, DT)
+    for _ in 0..12 { w.tick(IDLE, DT) }
+    // Combo 3, then plaque at that combo, then combo 4.
+    assert w.haul == 30 + 15 + 40
+    assert w.score == w.haul
+    assert w.combo == 4
+    assert w.charge == 0
+    assert w.things[3].kind == Kind.Oxygen
+}
+
 test "every wave can be survived with D-pad steering" {
     for seed in 1..9 {
         let w = World.new(seed.to_u32(), 0)
@@ -68,6 +88,21 @@ test "every wave can be survived with D-pad steering" {
             let target = w.pilot()
             w.steer_to(target, 4.5 * DT)
             w.tick(IDLE, DT)
+        }
+        assert w.mode == Mode.Playing
+    }
+}
+
+test "the autopilot survives, and never jerks" {
+    for seed in 1..9 {
+        let w = World.new(seed.to_u32(), 0)
+        w.restart(Mode.Playing)
+        for _ in 0..1500 {
+            let before = w.turning
+            w.glide(0.04)
+            assert abs(w.turning) <= 5.001
+            assert abs(w.turning - before) <= 1.801
+            w.tick(IDLE, 0.04)
         }
         assert w.mode == Mode.Playing
     }

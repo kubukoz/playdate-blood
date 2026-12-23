@@ -10,7 +10,7 @@ data="$SDK/Disk/Data/$id"
 rm -rf build/autoplay && mkdir -p build/autoplay
 printf '%s' "${1:-7}" >build/autoplay/autoplay
 sed "s/^bundleID=.*/bundleID=$id/" Source/pdxinfo >build/autoplay/pdxinfo
-PD_CFLAGS="-DPDB_CAPTURE=720" PD_ASSETS=build/autoplay PD_OUT=build/Capture.pdx ../../playdate/build.sh sim
+PD_CFLAGS="-DPDB_CAPTURE=500" PD_ASSETS=build/autoplay PD_OUT=build/Capture.pdx ../../playdate/build.sh sim
 rm -rf "$data"
 "$SDK/bin/Playdate Simulator.app/Contents/MacOS/Playdate Simulator" "$PWD/build/Capture.pdx" >build/capture.log 2>&1 &
 pid=$!
