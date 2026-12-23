@@ -231,7 +231,7 @@ int eventHandler(PlaydateAPI* playdate, PDSystemEvent event, uint32_t arg) {
 #ifdef BS_CAPTURE
 	pd->display->setRefreshRate(0); // As fast as it goes: time is simulated.
 #else
-	pd->display->setRefreshRate(30);
+	pd->display->setRefreshRate(50);
 #endif
 	pd->system->resetElapsedTime();
 	pd->system->setUpdateCallback(update, NULL);
