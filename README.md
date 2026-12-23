@@ -26,6 +26,28 @@ open MyGame.pdx               # in Playdate Simulator
 
 `new.sh` makes a workspace holding your game and its own copy of the library, so nothing changes under you. To install a game on the console, choose **Device → Upload Game to Device** in the Simulator. The scripts find the SDK through `PLAYDATE_SDK_PATH` or `~/.Playdate/config`.
 
+### Or use Git
+
+A game can also depend on this repository, without a copy of the library. In its `package.blood`:
+
+```blood
+deps: [Dep {
+    name: "playdate"
+    source: .Git { url: "https://github.com/kubukoz/playdate-blood", rev: "d4c2ed634a70813dec787185057c82029ca69692", path: "playdate" }
+    allow_ffi: true
+}]
+```
+
+Then, in the game's folder:
+
+```sh
+blood pkg lock     # writes package.lock; run it again after changing `rev`
+blood pkg fetch    # downloads the library into .blood/pkgs
+"$(blood pkg info playdate | sed -n 's/^ *cached: *//p')/build.sh"
+```
+
+`new.sh` doesn't set this up, and has to be run from a clone. To convert a game it made, change `deps`, then delete the `playdate` folder and take it out of `workspace.blood`.
+
 ## What a game looks like
 
 ```blood
