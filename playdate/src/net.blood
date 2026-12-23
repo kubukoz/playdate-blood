@@ -102,7 +102,7 @@ pub fn Socket.none() -> Socket { Socket { id: 0 } }
 ///
 /// Playdate OS 3.1.2 can stop receiving without an error. So have the server send something
 /// regularly, choose a `patience_ms` a few times longer, and connect again when it fails.
-pub fn Socket.open(host: str, port: i32, ssl: bool, patience_ms: u32) -> Socket needs { Net } fails { NetError } {
+pub fn Socket.open(host: [u8], port: i32, ssl: bool, patience_ms: u32) -> Socket needs { Net } fails { NetError } {
     let error: i32 = 0
     let id = Net.connect(host, port, ssl, mut error)
     if id == 0 { fail NetError { code: error } }
