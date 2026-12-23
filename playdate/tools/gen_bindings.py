@@ -413,8 +413,19 @@ HAND = {
         ("", "", f"read_i32(from: {M % 'i32'}, at: u32, mut out: [i32])"),
         ("", "", f"read_f32(from: {M % 'f32'}, at: u32, mut out: [f32])"),
     ],
+    # Ours too: connections that c/net.c looks after, behind src/net.blood.
+    "Net": [
+        ("", "", "access(purpose: [u8]) -> u32"),
+        ("", "", "request(host: [u8], port: i32, ssl: bool, method: [u8], path: [u8], headers: [u8], body: [u8], mut error: i32) -> u32"),
+        ("", "", "connect(host: [u8], port: i32, ssl: bool, mut error: i32) -> u32"),
+        ("", "", "poll(id: u32, mut out: [u8], mut value: i32) -> u32"),
+        ("", "", "send(id: u32, data: [u8]) -> i32"),
+        ("", "", "set_patience(id: u32, ms: u32)"),
+        ("", "", "close(id: u32)"),
+    ],
 }
 SERVICE_DOCS = {
+    "Net": "What `Request`, `Socket` and `network_access` are made of. Use those.",
     "Memory": "Access to memory that isn't Blood's. Nothing checks the pointers or their bounds.\n/// `global` is how a callback, which gets no game state, can leave word for the next update.",
 }
 OPAQUE = ["LuaState", "JsonDecoder", "ScoreData", "ScoresData", "BoardsData"]
@@ -699,7 +710,7 @@ def main():
                 ops.append(generate(table, name, ret, params))
         ops += [hand(service, *row) for row in rows]
     problems += [f"omitted {k} isn't in the SDK" for k in OMIT if k.split(".")[1] not in {f[0] for f in tables.get(k.split(".")[0], [])}]
-    services["Memory"] = [hand("Memory", *row) for row in HAND["Memory"]]
+    for own in ("Memory", "Net"): services[own] = [hand(own, *row) for row in HAND[own]]
     for service, ops in services.items():
         seen = [o.name for o in ops]
         problems += [f"{service}.{n} is bound twice" for n in sorted({n for n in seen if seen.count(n) > 1})]

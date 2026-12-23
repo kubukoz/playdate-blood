@@ -137,6 +137,7 @@ static void capture(void) {
 __attribute__((unused)) static int update(void* unused) { // Lua games have their own.
 	(void)unused;
 	int drew = enter(UPDATE, 0, 0);
+	pdb_net_sweep();
 #ifdef PDB_CAPTURE
 	capture();
 #endif

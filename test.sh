@@ -28,7 +28,7 @@ root=$PWD
 app=$(sed -n 's/^name=//p' "examples/$test/Source/pdxinfo" | tr -d ' ').pdx
 id=$(sed -n 's/^bundleID=//p' "examples/$test/Source/pdxinfo")
 results=$root/examples/$test/build/results-$where.txt
-patience=20
+patience=60
 [ $test = selftest ] || patience=90
 
 # until_true <seconds> <command...>

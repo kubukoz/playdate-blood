@@ -1,5 +1,5 @@
 /// Tests HTTP and TCP against `server.py`, which `test.sh network` starts, and HTTPS against
-/// example.com. The Playdate asks the player for permission first. Results go on the screen and to
+/// example.com: first the SDK's own functions, then `Request` and `Socket`. The Playdate asks the player for permission first. Results go on the screen and to
 /// `results.txt` in the data folder.
 namespace network
 
@@ -82,7 +82,7 @@ pub fn on_tcp_closed(c: std.ffi.MutPtr<playdate.TcpConnectionData>, _error: play
 }
 
 @repr(C, u32) @derive(Copy, Eq)
-pub enum Step { Ask, Wait, Get, Post, Query, Range, Close, Closed, Unsized, Https, TcpOpen, TcpEcho, TcpBye, TcpRefused, Tell, Done }
+pub enum Step { Ask, Wait, Get, Post, Query, Range, Close, Closed, Unsized, Https, TcpOpen, TcpEcho, TcpBye, TcpRefused, Layer, Tell, Done }
 
 @repr(C)
 pub struct Game {
@@ -97,10 +97,11 @@ pub struct Game {
     pub body: [u8; 128]
     pub server: [u8; 64]
     pub server_len: u32
+    pub layer: Layer
 }
 
 fn Game.say(mut g: Game, text: str) needs { playdate.Api } {
-    let _ = playdate.draw_text(text, 8, 8 + 18 * (g.passed + g.failed))
+    let _ = playdate.draw_text(text, 8, 8 + 18 * ((g.passed + g.failed) % 12))
     let _ = playdate.Files.write(g.log, "$text\n")
     let _ = playdate.Files.flush(g.log)
     playdate.System.log(text)
@@ -146,7 +147,7 @@ pub fn start(mut g: Game) needs { playdate.Api, Callbacks } {
 @export("pd_game_update")
 pub fn update(mut g: Game) -> bool needs { playdate.Api, Callbacks } {
     g.frames += 1
-    if g.step != .Done && g.step != .Wait && g.frames > 200 {
+    if g.step != .Done && g.step != .Wait && g.step != .Layer && g.frames > 200 {
         g.check("step ${g.step_number()} timed out: ${g.bytes} bytes, complete ${playdate.Memory.global(COMPLETE)}, closed ${playdate.Memory.global(CLOSED)}, error ${playdate.Http.error(g.http).code}", false)
         g.finish()
         return true
@@ -266,8 +267,9 @@ pub fn update(mut g: Game) -> bool needs { playdate.Api, Callbacks } {
         .TcpRefused => if playdate.Memory.global(OPENED) != 0 {
             g.check("tcp refused", playdate.Memory.global(OPENED) == 2)
             playdate.Tcp.release(g.tcp)
-            g.finish()
+            g.go(.Layer)
         }
+        .Layer => if g.layer_update() { g.finish() }
         .Tell => if g.received() || g.frames > 200 {
             g.hang_up()
             g.go(.Done)
@@ -363,7 +365,7 @@ pub fn main() -> u8 {
         let g = Game {
             step: .Ask, http: playdate.HttpConnection.none(), tcp: playdate.TcpConnection.none()
             log: playdate.File.none(), passed: 0, failed: 0, frames: 0, bytes: 0
-            body: [0; 128], server: [0; 64], server_len: 0
+            body: [0; 128], server: [0; 64], server_len: 0, layer: Layer.new()
         }
         start(mut g)
         if update(mut g) && size() > 0 { 0 } else { 1 }

@@ -30,7 +30,7 @@ cp -R Source build/stage
 # Compiles the C files here side by side: compile <folder> <compiler and flags>
 compile() {
 	dir=$1; shift; pids=
-	for f in api extra runtime; do
+	for f in api extra net runtime; do
 		"$@" -c "$lib/c/$f.c" -o "$dir/$f.o" & pids="$pids $!"
 	done
 	for p in $pids; do wait "$p"; done
@@ -45,7 +45,7 @@ if [ "$what" != device ]; then
 	compile build/sim "$CLANG" $CFLAGS $event -DTARGET_SIMULATOR=1
 	"$CLANG" -dynamiclib -Wl,-dead_strip -Wl,-exported_symbol,_eventHandler \
 		-Wl,-exported_symbol,_eventHandlerShim -o build/stage/pdex.dylib \
-		build/sim/api.o build/sim/extra.o build/sim/runtime.o build/sim/libgame.a
+		build/sim/api.o build/sim/extra.o build/sim/net.o build/sim/runtime.o build/sim/libgame.a
 fi
 
 if [ "$what" != sim ]; then

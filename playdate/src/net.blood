@@ -1,0 +1,160 @@
+// HTTP requests and TCP connections that you poll from `update`: no callbacks, and nothing to
+// clean up. A Playdate can have 4 open at once. `Http` and `Tcp` are the SDK's own functions.
+namespace playdate
+
+/// The player said no, or `network_access` hasn't said `.Allowed` yet.
+pub const NET_DENIED: NetError = NetError { code: -100 }
+/// There are 4 connections already.
+pub const NET_TOO_MANY: NetError = NetError { code: -101 }
+pub const NET_BAD_URL: NetError = NetError { code: -102 }
+/// Nothing arrived for too long.
+pub const NET_SILENT: NetError = NetError { code: -103 }
+/// Sending on a socket that isn't open, or not yet.
+pub const NET_NOT_OPEN: NetError = NetError { code: -104 }
+
+@derive(Copy, Eq)
+pub enum Access { Asking, Allowed, Denied }
+
+/// Asks the player, once, whether the game may use the internet, and says what the answer was.
+/// Call it each update until it isn't `.Asking`. `purpose` completes the question.
+pub fn network_access(purpose: str) -> Access needs { Net } {
+    match Net.access(purpose) { 0 => .Asking, 1 => .Allowed, _ => .Denied }
+}
+
+/// One HTTP request, each on a connection of its own. It closes itself when it's over, and zeros
+/// are a request that is.
+@repr(C) @derive(Copy, Eq)
+pub struct Request { priv id: u32 }
+
+@derive(Copy, Eq)
+pub enum Response {
+    /// There's no request, or you've already heard how it ended.
+    Idle
+    Waiting
+    /// This many bytes of the answer are in your buffer. There may be more, so poll again.
+    Data(u64)
+    /// That was all of it. This is the HTTP status, such as 200.
+    Done(i32)
+    /// That was probably all of it: the server didn't say how much there is, and nothing has
+    /// come for 2 seconds. This is the HTTP status.
+    Quiet(i32)
+    Failed(NetError)
+}
+
+pub fn Request.none() -> Request { Request { id: 0 } }
+
+/// Starts a GET. The URL needs its `http://` or `https://`.
+pub fn Request.get(url: str) -> Request needs { Net } fails { NetError } { Request.send("GET", url, "", "")? }
+
+/// Starts any request. Each header line ends in `\r\n`.
+pub fn Request.send(method: str, url: str, headers: str, body: [u8]) -> Request needs { Net } fails { NetError } {
+    let .Some(u) = Url.parse(url) else { fail NET_BAD_URL }
+    let error: i32 = 0
+    let id = Net.request(u.host, u.port, u.ssl, method, u.path, headers, body, mut error)
+    if id == 0 { fail NetError { code: error } }
+    Request { id }
+}
+
+/// What has happened since the last time. Call it each update, and again after `.Data`.
+pub fn Request.poll(r: Request, mut buffer: [u8]) -> Response needs { Net } {
+    let value: i32 = 0
+    match Net.poll(r.id, mut buffer, mut value) {
+        0 => .Idle
+        3 => .Data(value.to_u64())
+        4 => .Done(value)
+        5 => .Quiet(value)
+        6 => .Failed(NetError { code: value })
+        _ => .Waiting
+    }
+}
+
+/// How long nothing may arrive before the request fails with `NET_SILENT`: 15000 unless you say
+/// otherwise. 0 is for ever.
+pub fn Request.set_patience(r: Request, ms: u32) needs { Net } { Net.set_patience(r.id, ms) }
+
+/// Gives up on it.
+pub fn Request.cancel(r: Request) needs { Net } { Net.close(r.id) }
+
+/// A TCP connection. It closes itself when it fails or the other side hangs up. Zeros are a
+/// closed one.
+@repr(C) @derive(Copy, Eq)
+pub struct Socket { priv id: u32 }
+
+@derive(Copy, Eq)
+pub enum SocketEvent {
+    /// It isn't open, or you've already heard how it ended.
+    Idle
+    /// Nothing new.
+    Waiting
+    /// Now you can send. You hear this once.
+    Opened
+    /// This many bytes are in your buffer. There may be more, so poll again.
+    Data(u64)
+    /// The other side hung up.
+    Closed
+    Failed(NetError)
+}
+
+pub fn Socket.none() -> Socket { Socket { id: 0 } }
+
+/// Starts connecting. Once open, it fails with `NET_SILENT` if nothing arrives for `patience_ms`,
+/// or never if that's 0.
+///
+/// Playdate OS 3.1.2 can stop receiving without an error. So have the server send something
+/// regularly, choose a `patience_ms` a few times longer, and connect again when it fails.
+pub fn Socket.open(host: str, port: i32, ssl: bool, patience_ms: u32) -> Socket needs { Net } fails { NetError } {
+    let error: i32 = 0
+    let id = Net.connect(host, port, ssl, mut error)
+    if id == 0 { fail NetError { code: error } }
+    Net.set_patience(id, patience_ms)
+    Socket { id }
+}
+
+/// What has happened since the last time. Call it each update, and again after `.Data`.
+pub fn Socket.poll(s: Socket, mut buffer: [u8]) -> SocketEvent needs { Net } {
+    let value: i32 = 0
+    match Net.poll(s.id, mut buffer, mut value) {
+        0 => .Idle
+        2 => .Opened
+        3 => .Data(value.to_u64())
+        4 => .Closed
+        6 => .Failed(NetError { code: value })
+        _ => .Waiting
+    }
+}
+
+/// Sends all of `data`, or fails. After `NET_WRITE_BUSY` none of it was sent, and you can try
+/// again. Send rarely, best right after `.Data`: on Playdate OS 3.1.2, sending often can stop
+/// anything from arriving.
+pub fn Socket.send(s: Socket, data: [u8]) needs { Net } fails { NetError } {
+    let code = Net.send(s.id, data)
+    if code != 0 { fail NetError { code } }
+}
+
+pub fn Socket.close(s: Socket) needs { Net } { Net.close(s.id) }
+
+@derive(Eq)
+struct Url { host: str, port: i32, ssl: bool, path: str }
+
+/// `.None` if it isn't `http://` or `https://`, or the host or port makes no sense.
+fn Url.parse(url: str) -> Option<Url> {
+    let ssl = url.starts_with("https://")
+    if !ssl && !url.starts_with("http://") { return .None }
+    let start: u64 = if ssl { 8 } else { 7 }
+    let end = start
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    let stop = url.find_from("#", end) ?? url.len()
+    let rest = url[end..stop].clone()
+    let path = if rest.starts_with("/") { rest } else { "/$rest" }
+    let colon = start
+    while colon < end && url.byte(colon) != ':' { colon += 1 }
+    let host = url[start..colon].clone()
+    if host.is_empty() || host.contains("@") || url.contains(" ") || url.contains("\r") || url.contains("\n") { return .None }
+    let port: i32 = if ssl { 443 } else { 80 }
+    if colon < end {
+        let n = std.num.parse_u64(url[colon + 1..end]) ?? 0
+        if n == 0 || n > 65535 { return .None }
+        port = n.to_i32()
+    }
+    .Some(Url { host, port, ssl, path })
+}

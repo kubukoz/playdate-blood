@@ -12,7 +12,7 @@ You need:
 
 - Blood 0.0.19
 - the [Playdate SDK](https://play.date/dev/) 3.0.3
-- Clang with the ARM backend; Apple's works
+- Clang 20 or newer with the ARM backend; Apple's works
 - for the device, `arm-none-eabi-gcc`
 - an Apple silicon Mac
 
@@ -106,6 +106,38 @@ Some things differ from C:
 - **Results that are arrays**, such as collisions, go into an array you pass. The function returns how many there were.
 - **Raw memory**, such as an audio buffer, is read and written through `playdate.Memory`.
 
+### The internet
+
+`Request` and `Socket` are HTTP and TCP without callbacks. You poll them from `update`, and they close themselves when they're over. Ask the player first:
+
+```blood
+@repr(C)
+pub struct Game { pub request: playdate.Request, pub asked: bool }
+
+fn Game.fetch(mut g: Game) needs { playdate.Api } {
+    if !g.asked && playdate.network_access("to get the high scores") == .Allowed {
+        g.asked = true
+        g.request = playdate.Request.get("https://example.com/scores") ?? playdate.Request.none()
+    }
+    let buffer: [u8; 256] = [0; 256]
+    match g.request.poll(mut buffer) {
+        .Data(n) => playdate.System.log("got $n bytes")
+        .Done(status) => playdate.System.log("that was all, with status $status")
+        .Quiet(status) => playdate.System.log("probably all, with status $status")
+        .Failed(error) => playdate.System.log("failed: ${error.code}")
+        .Waiting => {}
+        .Idle => {}
+    }
+}
+```
+
+- **`.Quiet`** ends a response whose length the server didn't give. Nothing came for 2 seconds, so that was probably all of it.
+- **`Request.send`** takes any method, with headers and a body.
+- **`Socket.open`** connects over TCP, and `poll` then says `.Opened`, `.Data`, `.Closed` or `.Failed`. Have your server send something regularly, and give `open` a patience a few times longer. If nothing arrives for that long, the socket fails with `NET_SILENT`, and you can connect again. This does happen: see [Networking](#networking).
+- A Playdate can have four connections at once. A fifth fails with `NET_TOO_MANY`.
+
+[`net.blood`](playdate/src/net.blood) has the details. `playdate.Http` and `playdate.Tcp` are the SDK's own functions, if you need more.
+
 ### Callbacks
 
 C can call a Blood function marked `@c_fn`, and `@c_symbol` gets its address. List both names in `ffi.symbols` in `package.blood`.
@@ -150,11 +182,13 @@ The rest compile against the SDK's headers for both targets. Apart from networki
 
 ### Networking
 
-[`examples/network`](examples/network) tests HTTP and TCP against a small server that `test.sh` runs on your computer, and HTTPS against example.com. It brings the count to 479 of 613. All 16 checks pass in the Simulator, and passed in 7 of the last 8 runs on a Playdate. The other run stopped after its first request, with no crash logged, and we don't know why. There are also two problems in Playdate OS 3.1.2 to work around. Both also happen in a plain C game without Blood or this library.
+[`examples/network`](examples/network) tests both layers against a small server that `test.sh` runs on your computer, and HTTPS against example.com. All 31 checks pass in the Simulator and on a Playdate. The SDK's own functions have some traps, which `Request` and `Socket` avoid or report:
 
-**Make a new HTTP connection for every request.** Every run that reused a connection crashed the console, nearly always on the second request, whatever the settings. With a new connection for each, nothing crashed. The docs say that a connection can be reused, and in the Simulator it mostly works, though requests sometimes get lost there.
+**A second HTTP request on the same connection crashes the console**, whatever the settings, on Playdate OS 3.1.2. A plain C game does the same. `Request` makes a new connection each time.
 
-**TCP can stop receiving.** The connection stays open, writes succeed and `Tcp.error` is 0, but nothing more arrives. Writing often seems to set it off. In 12-second runs of the C game, with a server sending 11 small messages a second:
+**Releasing a connection too early crashes the Simulator** of SDK 3.0.3, because it can still have a callback queued for it. `Request` and `Socket` release theirs a second after closing.
+
+**TCP can stop receiving** on Playdate OS 3.1.2. The connection stays open, writes succeed and `Tcp.error` is 0, but nothing more arrives. Writing often seems to set it off. In 12-second runs of a plain C game, with a server sending 11 small messages a second:
 
 | The game writes | Runs that stalled |
 | --- | --- |
@@ -163,12 +197,13 @@ The rest compile against the SDK's headers for both targets. Apart from networki
 | Twice a second | 1 of 1 |
 | 17 times a second | 3 of 3 |
 
-What the game sent still reached the server, but the console stopped acknowledging what the server sent. Pausing the writes for 10 seconds didn't bring it back. The cause isn't known. So write rarely, preferably right after receiving, and have the server send something regularly, so that the game can notice silence and reconnect.
+What the game sent still reached the server, but the console stopped acknowledging what the server sent. Pausing the writes for 10 seconds didn't bring it back. The cause isn't known. `Socket` can't prevent this, but it notices.
 
-Smaller things:
+Smaller things about the SDK's functions:
 
 - The HTTP connection-closed callback was never called, in the Simulator or on a Playdate. The TCP one works on both.
-- On a Playdate, the request-complete callback didn't come for a response sent in chunks without a length. Stop when no more data comes for a while.
+- The request-complete callback is only promised for a response with a `Content-Length`. A Playdate doesn't call it for one sent in chunks.
+- For a response in chunks, `Http.progress` gives what has arrived so far as the total.
 - The header callback's name and value are `Option`s, because the SDK can pass NULL on a reused connection.
 - `Tcp.write` returns the number of bytes on a Playdate, but 0 in the Simulator.
 

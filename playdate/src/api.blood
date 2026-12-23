@@ -2300,6 +2300,17 @@ pub extern service Memory {
     fn read_f32(from: std.ffi.MutPtr<f32>, at: u32, mut out: [f32]) = "pdb_memory_read_f32"
 }
 
+/// What `Request`, `Socket` and `network_access` are made of. Use those.
+pub extern service Net {
+    fn access(purpose: [u8]) -> u32 = "pdb_net_access"
+    fn request(host: [u8], port: i32, ssl: bool, method: [u8], path: [u8], headers: [u8], body: [u8], mut error: i32) -> u32 = "pdb_net_request"
+    fn connect(host: [u8], port: i32, ssl: bool, mut error: i32) -> u32 = "pdb_net_connect"
+    fn poll(id: u32, mut out: [u8], mut value: i32) -> u32 = "pdb_net_poll"
+    fn send(id: u32, data: [u8]) -> i32 = "pdb_net_send"
+    fn set_patience(id: u32, ms: u32) = "pdb_net_set_patience"
+    fn close(id: u32) = "pdb_net_close"
+}
+
 /// Everything a Playdate can do.
 pub bundle Api = {
     Display,
@@ -2337,5 +2348,6 @@ pub bundle Api = {
     Sound,
     Sprites,
     System,
-    Memory
+    Memory,
+    Net
 }

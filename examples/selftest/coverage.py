@@ -14,6 +14,7 @@ services, service = {}, None
 for line in read("playdate/src/api.blood").splitlines():
     if m := re.match(r"pub extern service (\w+)", line): service = services.setdefault(m[1], [])
     elif m := re.match(r"    fn (\w+)\(", line): service.append(m[1])
+del services["Net"]  # Only the library calls it.
 called = {}
 for name in ("selftest", "network"): called[name] = set(CALL.findall(read(f"examples/{name}/src/*.blood")))
 both = set().union(*called.values())

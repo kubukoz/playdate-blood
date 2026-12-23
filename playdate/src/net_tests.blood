@@ -1,0 +1,21 @@
+namespace playdate
+
+fn shown(url: str) -> str {
+    match playdate.Url.parse(url) {
+        .Some(u) => "${u.host} ${u.port} ${u.ssl} ${u.path}"
+        .None => "none"
+    }
+}
+
+test "URLs" {
+    assert shown("https://example.com") == "example.com 443 true /"
+    assert shown("http://10.0.0.2:8080/a/b?c=d:e") == "10.0.0.2 8080 false /a/b?c=d:e"
+    assert shown("http://example.com?q=1#top") == "example.com 80 false /?q=1"
+    assert shown("https://example.com/#top") == "example.com 443 true /"
+}
+
+test "not URLs" {
+    for url in ["", "example.com", "ftp://example.com", "http://", "http://:80/", "http://a:/", "http://a:0/", "http://a:70000/", "http://a:b/", "http://me@a/", "http://a/b c", "http://a/\r\nX: y"] {
+        assert shown(url) == "none"
+    }
+}

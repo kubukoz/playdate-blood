@@ -703,3 +703,12 @@ void pdb_memory_read_u8(uint8_t* from, uint32_t at, uint8_t* out, size_t out_len
 void pdb_memory_read_i16(int16_t* from, uint32_t at, int16_t* out, size_t out_len);
 void pdb_memory_read_i32(int32_t* from, uint32_t at, int32_t* out, size_t out_len);
 void pdb_memory_read_f32(float* from, uint32_t at, float* out, size_t out_len);
+
+// Net
+uint32_t pdb_net_access(const uint8_t* purpose, size_t purpose_len);
+uint32_t pdb_net_request(const uint8_t* host, size_t host_len, int32_t port, bool ssl, const uint8_t* method, size_t method_len, const uint8_t* path, size_t path_len, const uint8_t* headers, size_t headers_len, const uint8_t* body, size_t body_len, int32_t* error);
+uint32_t pdb_net_connect(const uint8_t* host, size_t host_len, int32_t port, bool ssl, int32_t* error);
+uint32_t pdb_net_poll(uint32_t id, uint8_t* out, size_t out_len, int32_t* value);
+int32_t pdb_net_send(uint32_t id, const uint8_t* data, size_t data_len);
+void pdb_net_set_patience(uint32_t id, uint32_t ms);
+void pdb_net_close(uint32_t id);

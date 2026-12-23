@@ -19,3 +19,5 @@ void pdb_cstr_free(pdb_cstr* z);
 	__attribute__((cleanup(pdb_cstr_free))) pdb_cstr name##_z; pdb_cstr_init(&name##_z, name, name##_len)
 
 LCDColor pdb_color(uint32_t color);
+
+void pdb_net_sweep(void);

@@ -1,0 +1,43 @@
+name: Test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Checks and device builds
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: ~/downloads
+          key: ${{ runner.os }}-${{ hashFiles('.github/setup.sh') }}
+      - run: .github/setup.sh
+      - run: python3 playdate/tools/gen_bindings.py --check
+      - run: blood check
+      - run: blood test
+      - name: Build the examples
+        run: |
+          for e in bloodstream selftest network; do
+            (cd examples/$e && ../../playdate/build.sh device)
+          done
+      - name: Build a new game
+        run: |
+          playdate/new.sh /tmp/my-game "My Game"
+          cd /tmp/my-game/my_game && ../playdate/build.sh device
+  simulator:
+    # The library's Simulator builds need an ARM computer, and Panic's Linux SDK is for Intel.
+    name: Self test in the Simulator
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: ~/downloads
+          key: ${{ runner.os }}-${{ hashFiles('.github/setup.sh') }}
+      - run: .github/setup.sh
+      - run: ./test.sh
+      - if: failure()
+        run: tail -n 100 examples/selftest/build/simulator.log examples/selftest/build/results-sim.txt

@@ -1,0 +1,220 @@
+// The part of the test that uses `Request` and `Socket`.
+namespace network
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Case { Access, Get, Post, Chunked, Stall, Refused, Four, Https, Echo, Hush, SocketRefused, End }
+
+@repr(C)
+pub struct Layer {
+    pub case: Case
+    pub started: bool
+    pub ended: bool
+    pub frames: i32
+    pub request: playdate.Request
+    pub others: [playdate.Request; 3]
+    pub socket: playdate.Socket
+    pub bytes: u64
+    pub body: [u8; 128]
+    pub finished: i32
+}
+
+pub fn Layer.new() -> Layer {
+    let none = playdate.Request.none()
+    Layer {
+        case: .Access, started: false, ended: false, frames: 0, request: none, others: [none, none, none]
+        socket: playdate.Socket.none(), bytes: 0, body: [0; 128], finished: 0
+    }
+}
+
+fn Game.next(mut g: Game, case: Case) {
+    g.layer = Layer.new()
+    g.layer.case = case
+}
+
+fn Game.url(g: Game, path: str) -> str { "http://${g.word(0)}:${g.port(1)}$path" }
+
+fn Game.keep(mut g: Game, data: [u8]) {
+    for b in data {
+        if g.layer.bytes < 128 { g.layer.body[g.layer.bytes] = b }
+        g.layer.bytes += 1
+    }
+}
+
+fn Game.heard(g: Game, text: str) -> bool {
+    g.layer.bytes == text.len() && g.layer.bytes <= 128 && g.layer.body[0..g.layer.bytes] == std.bytes.of_str(text)
+}
+
+/// Starts the case's request, or notes that it couldn't.
+fn Game.ask(mut g: Game, method: str, url: str, headers: str, body: str) needs { playdate.Api } {
+    try { g.layer.request = playdate.Request.send(method, url, headers, body)? } catch { playdate.NetError { code } => g.check("${method} $url: error $code", false) }
+}
+
+fn Game.call(mut g: Game, port: i32, patience: u32) needs { playdate.Api } {
+    try { g.layer.socket = playdate.Socket.open(g.word(0), port, false, patience)? } catch { playdate.NetError { code } => g.check("socket: error $code", false) }
+}
+
+fn Game.send(mut g: Game, text: str) needs { playdate.Api } {
+    try { g.layer.socket.send(text)? } catch { playdate.NetError { code } => g.check("send $text: error $code", false) }
+}
+
+/// Polls the request, collecting data, until there's something else to say.
+fn Game.response(mut g: Game) -> playdate.Response needs { playdate.Api } {
+    let buffer: [u8; 16] = [0; 16]
+    loop () {
+        match g.layer.request.poll(mut buffer) {
+            .Data(n) => { g.keep(buffer[0..n]); continue() }
+            other => other
+        }
+    }
+}
+
+fn Game.event(mut g: Game) -> playdate.SocketEvent needs { playdate.Api } {
+    let buffer: [u8; 16] = [0; 16]
+    loop () {
+        match g.layer.socket.poll(mut buffer) {
+            .Data(n) => { g.keep(buffer[0..n]); continue() }
+            other => other
+        }
+    }
+}
+
+/// Returns whether all of it is over.
+pub fn Game.layer_update(mut g: Game) -> bool needs { playdate.Api } {
+    let case = g.layer.case
+    let first = !g.layer.started
+    g.layer.started = true
+    g.layer.frames += 1
+    if g.layer.frames > 900 {
+        g.check("layer case ${case_number(case)} timed out: ${g.layer.bytes} bytes", false)
+        return true
+    }
+    match case {
+        .Access => match playdate.network_access("to test Blood's bindings") {
+            .Asking => {}
+            .Allowed => { g.check("layer access", true); g.next(.Get) }
+            .Denied => { g.check("layer access", false); return true }
+        }
+        .Get => {
+            if first { g.ask("GET", g.url("/hello"), "X-Blood: yes\r\n", "") }
+            match g.response() {
+                .Waiting => {}
+                end => {
+                    g.check("request get", end == .Done(200) && g.heard(HELLO))
+                    g.check("request is over", g.response() == .Idle)
+                    g.next(.Post)
+                }
+            }
+        }
+        .Post => {
+            if first { g.ask("POST", g.url("/post"), "X-Blood: post\r\n", "from Blood") }
+            match g.response() {
+                .Waiting => {}
+                end => { g.check("request post", end == .Done(201) && g.heard("POST /post [post] [] [from Blood]")); g.next(.Chunked) }
+            }
+        }
+        .Chunked => {
+            if first { g.ask("GET", g.url("/chunked"), "", "") }
+            match g.response() {
+                .Waiting => {}
+                end => {
+                    g.check("request in chunks", (end == .Done(200) || end == .Quiet(200)) && g.heard("GET /chunked [] [] []"))
+                    g.say("note chunks ended with ${ending(end)} after ${g.layer.frames} frames")
+                    g.next(.Stall)
+                }
+            }
+        }
+        .Stall => {
+            if first {
+                g.ask("GET", g.url("/stall"), "", "")
+                g.layer.request.set_patience(4000)
+            }
+            match g.response() {
+                .Waiting => {}
+                end => { g.check("request that stalls: ${ending(end)}, ${g.layer.bytes} bytes", end == .Failed(playdate.NET_SILENT) && g.heard("half")); g.next(.Refused) }
+            }
+        }
+        .Refused => {
+            if first { g.ask("GET", "http://${g.word(0)}:1/", "", "") }
+            match g.response() {
+                .Waiting => {}
+                end => { g.check("request refused: ${ending(end)}", end is .Failed(_)); g.next(.Four) }
+            }
+        }
+        .Four => {
+            if first {
+                g.ask("GET", g.url("/hello"), "X-Blood: yes\r\n", "")
+                for i in 0..3 {
+                    g.layer.others[i] = playdate.Request.send("GET", g.url("/hello"), "X-Blood: yes\r\n", "") ?? playdate.Request.none()
+                }
+                let fifth = try { playdate.Request.get(g.url("/hello"))?; 0 } catch { playdate.NetError { code } => code }
+                g.check("a fifth request", fifth == playdate.NET_TOO_MANY.code)
+            }
+            if !g.layer.ended {
+                match g.response() {
+                    .Waiting => {}
+                    end => { g.layer.ended = true; if end == .Done(200) && g.heard(HELLO) { g.layer.finished += 1 } }
+                }
+            }
+            let buffer: [u8; 128] = [0; 128]
+            for i in 0..3 {
+                if g.layer.others[i].poll(mut buffer) == .Done(200) { g.layer.finished += 1 }
+            }
+            if g.layer.finished == 4 { g.check("four requests at once", true); g.next(.Https) }
+        }
+        .Https => {
+            if first { g.ask("GET", "https://example.com", "", "") }
+            match g.response() {
+                .Waiting => {}
+                end => { g.check("request https: ${ending(end)}, ${g.layer.bytes} bytes", (end == .Done(200) || end == .Quiet(200)) && g.layer.bytes > 100); g.next(.Echo) }
+            }
+        }
+        .Echo => {
+            if first {
+                g.call(g.port(2), 5000)
+                let early = try { g.layer.socket.send("early")?; 0 } catch { playdate.NetError { code } => code }
+                g.check("sending too early", early == playdate.NET_NOT_OPEN.code)
+            }
+            match g.event() {
+                .Waiting => if g.heard("hi") { g.keep("!"); g.send("bye") }
+                .Opened => g.send("hi")
+                end => {
+                    g.check("socket echo", end == .Closed && g.heard("hi!bye"))
+                    g.check("socket is over", g.event() == .Idle)
+                    g.next(.Hush)
+                }
+            }
+        }
+        .Hush => {
+            if first { g.call(g.port(2), 1500) }
+            match g.event() {
+                .Waiting => {}
+                .Opened => g.send("hush")
+                end => { g.check("socket gone silent", end == .Failed(playdate.NET_SILENT) && g.layer.bytes == 0); g.next(.SocketRefused) }
+            }
+        }
+        .SocketRefused => {
+            if first { g.call(1, 0) }
+            match g.event() {
+                .Waiting => {}
+                end => { g.check("socket refused", end is .Failed(_)); g.next(.End) }
+            }
+        }
+        .End => return true
+    }
+    false
+}
+
+fn case_number(c: Case) -> i32 {
+    match c { .Access => 0, .Get => 1, .Post => 2, .Chunked => 3, .Stall => 4, .Refused => 5, .Four => 6, .Https => 7, .Echo => 8, .Hush => 9, .SocketRefused => 10, .End => 11 }
+}
+
+fn ending(r: playdate.Response) -> str {
+    match r {
+        .Idle => "idle"
+        .Waiting => "waiting"
+        .Data(n) => "$n bytes"
+        .Done(status) => "done $status"
+        .Quiet(status) => "quiet $status"
+        .Failed(e) => "failed ${e.code}"
+    }
+}
