@@ -13,8 +13,7 @@ You are a white blood cell racing down an artery. The crank is your position on 
 
 Steer with the crank, or with left and right on the D-pad. A starts the game and releases the charge; B does the same.
 
-> [!NOTE]
-> So far the game has only been played in Playdate Simulator. The device build links, but hasn't been tried on a real Playdate yet.
+It runs on a real Playdate as well as in Playdate Simulator.
 
 ## Build
 
