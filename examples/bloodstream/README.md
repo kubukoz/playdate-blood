@@ -17,7 +17,7 @@ Steer with the crank, or with left and right on the D-pad. A starts the game and
 
 ## Tiny and quick
 
-**The whole game is 14,316 bytes on the device.** That's `pdex.bin`, compressed by the SDK's `pdc`: code, runtime and graphics, since everything is drawn in code. The GIF above is 75 times bigger.
+**The whole game is 14,318 bytes on the device.** That's `pdex.bin`, compressed by the SDK's `pdc`: code, runtime and graphics, since everything is drawn in code. The GIF above is 75 times bigger.
 
 After a one-line edit it builds in 1.0 s for the Simulator, 3.3 s for the device, or 4.0 s for both. These are medians of three runs on a busy M1 Max.
 
