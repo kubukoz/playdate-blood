@@ -1,0 +1,68 @@
+namespace bloodstream
+
+/// Everything the game remembers between frames.
+@repr(C)
+pub struct Game {
+    pub world: World
+    pub kit: Kit
+    /// The autopilot plays, at a steady 30 frames a second. tools/gif.sh asks for it.
+    pub autoplay: bool
+    pub frames: u32
+}
+
+@export("pd_game_size")
+pub fn size() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+@export("pd_game_start")
+pub fn start(mut game: Game) needs { playdate.Api } {
+    let kit = Kit.new()
+    let seed_byte: [u8; 1] = [0]
+    let autoplay = playdate.read_file("autoplay", mut seed_byte) is .Some(_)
+    let milliseconds: u32 = 0
+    let seed = if autoplay { seed_byte[0].to_u32() % 48 } else { playdate.System.seconds_since_epoch(mut milliseconds) }
+    game.world = World.new(seed, if autoplay { 0 } else { kit.saved_best })
+    game.kit = kit
+    game.autoplay = autoplay
+    // Time is simulated on autopilot, so go as fast as possible.
+    playdate.Display.set_refresh_rate(if autoplay { 0.0 } else { 50.0 })
+    playdate.System.reset_elapsed_time()
+}
+
+@export("pd_game_update")
+pub fn update(mut game: Game) -> bool needs { playdate.Api } {
+    let dt = std.num.clamp(playdate.System.elapsed_time(), 0.01, 0.05)
+    playdate.System.reset_elapsed_time()
+    let docked = !game.autoplay && playdate.System.is_crank_docked()
+    if game.autoplay {
+        game.frames += 1
+        let input = Input { crank: wrap_angle(game.world.pilot()), docked: false, steer: 0.0, press: game.frames % 75 == 0 }
+        game.world.tick(input, 0.033333335)
+    } else {
+        game.world.tick(read_input(docked), dt)
+    }
+    game.world.draw(game.kit, docked)
+    game.world.play_sounds(mut game.kit)
+    true
+}
+
+fn read_input(docked: bool) -> Input needs { playdate.System } {
+    let b = playdate.buttons()
+    let right: f32 = if b.held.has(playdate.RIGHT) { 1.0 } else { 0.0 }
+    let left: f32 = if b.held.has(playdate.LEFT) { 1.0 } else { 0.0 }
+    Input {
+        // The Playdate's crank is at 0 when it points up.
+        crank: wrap_angle((playdate.System.crank_angle() - 90.0) * PI / 180.0)
+        docked
+        steer: right - left
+        press: b.pushed.has(playdate.A.with(playdate.B))
+    }
+}
+
+/// Never runs. A device build keeps only what `main` reaches, so this reaches every export.
+pub fn main() -> u8 {
+    provide { playdate.Api } {
+        let game = Game { world: World.new(1, 0), kit: Kit.new(), autoplay: false, frames: 0 }
+        start(mut game)
+        if update(mut game) && size() > 0 { 0 } else { 1 }
+    }
+}

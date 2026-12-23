@@ -1,0 +1,108 @@
+// What the generated bindings in api.blood need, and shortcuts for what most games do.
+namespace playdate
+
+pub const SCREEN_WIDTH: i32 = 400
+pub const SCREEN_HEIGHT: i32 = 240
+
+/// What to draw with: a solid color, a shade or a pattern.
+@repr(transparent) @derive(Copy, Eq)
+pub struct Color { priv raw: u32 }
+pub const BLACK: Color = Color { raw: 0 }
+pub const WHITE: Color = Color { raw: 1 }
+pub const CLEAR: Color = Color { raw: 2 }
+/// Inverts what is there.
+pub const XOR: Color = Color { raw: 3 }
+
+/// A dithered gray, from 0, black, to 16, white. Levels past either end are clamped.
+pub fn Color.shade(level: i32) -> Color {
+    Color { raw: 0x100 + std.num.clamp(level, 0, 16).to_u32() }
+}
+
+/// What `Graphics.set_pattern` put in `slot`.
+pub fn Color.pattern(slot: u32) -> Color requires slot < 32 { Color { raw: 0x200 + slot } }
+
+/// Callbacks for `Json.decode`, from `Json.handlers`.
+@repr(transparent) @derive(Copy)
+pub struct JsonHandlers { priv slot: u32 }
+
+/// A file that isn't there, or isn't what it should be.
+pub struct LoadError { pub message: str }
+
+priv fn load_failure(path: str) -> LoadError needs { System } {
+    LoadError { message: System.load_error() ?? "can't load $path" }
+}
+
+pub fn Bitmap.load(path: str) -> Bitmap needs { Graphics, System } fails { LoadError } {
+    let b = Graphics.load_bitmap(path)
+    if b.is_none() { fail load_failure(path) }
+    b
+}
+
+pub fn BitmapTable.load(path: str) -> BitmapTable needs { Graphics, System } fails { LoadError } {
+    let t = Graphics.load_bitmap_table(path)
+    if t.is_none() { fail load_failure(path) }
+    t
+}
+
+/// Loads a font. The system's own are in `/System/Fonts`.
+pub fn Font.load(path: str) -> Font needs { Graphics, System } fails { LoadError } {
+    let f = Graphics.load_font(path)
+    if f.is_none() { fail load_failure(path) }
+    f
+}
+
+pub fn Sample.load(path: str) -> Sample needs { Samples } fails { LoadError } {
+    let s = Samples.load(path)
+    if s.is_none() { fail LoadError { message: "can't load $path" } }
+    s
+}
+
+/// The buttons, as of this update.
+@derive(Copy)
+pub struct ButtonState {
+    pub held: Buttons
+    pub pushed: Buttons
+    pub released: Buttons
+}
+
+pub fn buttons() -> ButtonState needs { System } {
+    let held = Buttons { bits: 0 }
+    let pushed = Buttons { bits: 0 }
+    let released = Buttons { bits: 0 }
+    System.button_state(mut held, mut pushed, mut released)
+    ButtonState { held, pushed, released }
+}
+
+/// Draws `text` with the current font and returns its width.
+pub fn draw_text(text: str, x: i32, y: i32) -> i32 needs { Graphics } { Graphics.draw_text(text, .Utf8, x, y) }
+
+pub fn text_width(font: Font, text: str) -> i32 needs { Graphics } { Graphics.text_width(font, text, .Utf8, 0) }
+
+pub fn fill_circle(x: i32, y: i32, radius: i32, color: Color) needs { Graphics } {
+    if radius > 0 { Graphics.fill_ellipse(x - radius, y - radius, 2 * radius, 2 * radius, 0.0, 0.0, color) }
+}
+
+pub fn draw_circle(x: i32, y: i32, radius: i32, line_width: i32, color: Color) needs { Graphics } {
+    if radius > 0 {
+        Graphics.draw_ellipse(x - radius, y - radius, 2 * radius, 2 * radius, line_width, 0.0, 0.0, color)
+    }
+}
+
+/// Reads the start of a file, from the game's data folder or else from the game itself.
+/// Returns how many bytes there were, or `.None` if it can't be read.
+pub fn read_file(path: str, mut out: [u8]) -> Option<u64> needs { Files } {
+    let f = Files.open(path, READ.with(READ_DATA))
+    if f.is_none() { return .None }
+    let n = Files.read(f, mut out)
+    let _ = Files.close(f)
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+/// Replaces a file in the game's data folder. Returns whether that worked.
+pub fn write_file(path: str, data: [u8]) -> bool needs { Files } {
+    let f = Files.open(path, WRITE)
+    if f.is_none() { return false }
+    let n = Files.write(f, data)
+    let closed = Files.close(f)
+    n >= 0 && n.to_u64() == data.len() && closed == 0
+}

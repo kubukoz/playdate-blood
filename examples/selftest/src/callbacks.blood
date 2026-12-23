@@ -1,0 +1,149 @@
+// C calls these. They get no game state, so they leave what they saw in `Memory`'s globals.
+namespace selftest
+
+const LISTED: u32 = 0
+const FILTERED: u32 = 1
+const SPRITE_UPDATED: u32 = 2
+const SPRITE_DRAWN: u32 = 3
+const JSON_SUM: u32 = 4
+const JSON_TEXT: u32 = 5
+const JSON_ERRORS: u32 = 6
+const ENCODED: u32 = 7
+const AUDIO_CONTEXT: u32 = 8
+const LFO_CONTEXT: u32 = 9
+const SIGNAL_CONTEXT: u32 = 10
+const SYNTH_NOTE: u32 = 11
+const JSON_AT: u32 = 12
+const MENU: u32 = 13
+
+extern service Callbacks {
+    @c_symbol("st_list") fn list() -> std.ffi.CFn<fn(std.ffi.CStr, u32) -> ()>
+    @c_symbol("st_filter") fn filter() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.SpriteData>, std.ffi.MutPtr<playdate.SpriteData>) -> playdate.CollisionResponse>
+    @c_symbol("st_update") fn update() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.SpriteData>) -> ()>
+    @c_symbol("st_draw") fn draw() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.SpriteData>, f32, f32, f32, f32, f32, f32, f32, f32) -> ()>
+    @c_symbol("st_json_key") fn json_key() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.JsonDecoder>, std.ffi.CStr, playdate.JsonKind, i32, f32, Option<std.ffi.CStr>) -> ()>
+    @c_symbol("st_json_index") fn json_index() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.JsonDecoder>, i32, playdate.JsonKind, i32, f32, Option<std.ffi.CStr>) -> ()>
+    @c_symbol("st_json_error") fn json_error() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.JsonDecoder>, Option<std.ffi.CStr>, i32) -> ()>
+    @c_symbol("st_json_read") fn json_read() -> std.ffi.CFn<fn(u32, std.ffi.MutPtr<u8>, i32) -> i32>
+    @c_symbol("st_json_write") fn json_write() -> std.ffi.CFn<fn(u32, std.ffi.MutPtr<u8>, i32) -> ()>
+    @c_symbol("st_audio") fn audio() -> std.ffi.CFn<fn(u32, std.ffi.MutPtr<i16>, std.ffi.MutPtr<i16>, i32) -> i32>
+    @c_symbol("st_lfo") fn lfo() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.LfoData>, u32) -> f32>
+    @c_symbol("st_signal") fn signal() -> std.ffi.CFn<fn(u32, std.ffi.MutPtr<i32>, std.ffi.MutPtr<f32>) -> f32>
+    @c_symbol("st_render") fn render() -> std.ffi.CFn<fn(u32, std.ffi.MutPtr<i32>, Option<std.ffi.MutPtr<i32>>, i32, u32, i32) -> i32>
+    @c_symbol("st_note_on") fn note_on() -> std.ffi.CFn<fn(u32, f32, f32, f32) -> ()>
+    @c_symbol("st_menu") fn menu() -> std.ffi.CFn<fn(u32) -> ()>
+}
+
+@c_fn("st_menu")
+pub fn on_menu(context: u32) needs { playdate.Memory } { playdate.Memory.set_global(MENU, context.to_u64()) }
+
+@c_fn("st_list")
+pub fn on_list(path: std.ffi.CStr, context: u32) needs { playdate.Memory } {
+    if (path.to_str() ?? "") == "renamed.txt" { playdate.Memory.set_global(LISTED, context.to_u64()) }
+}
+
+@c_fn("st_filter")
+pub fn on_filter(sprite: std.ffi.MutPtr<playdate.SpriteData>, other: std.ffi.MutPtr<playdate.SpriteData>) -> playdate.CollisionResponse needs { playdate.Memory, playdate.Sprites } {
+    let a = playdate.Sprites.tag(playdate.Sprite.from_ptr(sprite)).to_u64()
+    let b = playdate.Sprites.tag(playdate.Sprite.from_ptr(other)).to_u64()
+    playdate.Memory.set_global(FILTERED, a * 1000 + b)
+    .Bounce
+}
+
+@c_fn("st_update")
+pub fn on_update(sprite: std.ffi.MutPtr<playdate.SpriteData>) needs { playdate.Memory, playdate.Sprites } {
+    playdate.Memory.set_global(SPRITE_UPDATED, playdate.Sprites.userdata(playdate.Sprite.from_ptr(sprite)).to_u64())
+}
+
+@c_fn("st_draw")
+pub fn on_draw(_sprite: std.ffi.MutPtr<playdate.SpriteData>, x: f32, y: f32, w: f32, h: f32, dx: f32, dy: f32, dw: f32, dh: f32) needs { playdate.Memory } {
+    // The bounds, and that the dirty rectangle is a sensible one inside the screen.
+    let sane = dx >= 0.0 && dy >= 0.0 && dw > 0.0 && dh > 0.0 && dx + dw <= 400.0 && dy + dh <= 240.0
+    if sane && x == 300.0 && y == 50.0 && w == 20.0 && h == 10.0 { playdate.Memory.set_global(SPRITE_DRAWN, 1) }
+}
+
+@c_fn("st_json_key")
+pub fn on_json_key(d: std.ffi.MutPtr<playdate.JsonDecoder>, key: std.ffi.CStr, kind: playdate.JsonKind, integer: i32, number: f32, text: Option<std.ffi.CStr>) needs { playdate.Memory, playdate.Json } {
+    let k = key.to_str() ?? ""
+    let sum = playdate.Memory.global(JSON_SUM)
+    if playdate.Json.context(d) != 77 { return }
+    if k == "int" && kind == .Integer && integer == -5 { playdate.Memory.set_global(JSON_SUM, sum + 1) }
+    if k == "float" && kind == .Float && number == 2.5 { playdate.Memory.set_global(JSON_SUM, sum + 10) }
+    if k == "yes" && kind == .True && integer == 1 { playdate.Memory.set_global(JSON_SUM, sum + 100) }
+    if text is .Some(t) && k == "text" && (t.to_str() ?? "") == "h\u{e9}" { playdate.Memory.set_global(JSON_TEXT, 1) }
+}
+
+@c_fn("st_json_index")
+pub fn on_json_index(d: std.ffi.MutPtr<playdate.JsonDecoder>, _pos: i32, kind: playdate.JsonKind, integer: i32, _number: f32, _text: Option<std.ffi.CStr>) needs { playdate.Memory, playdate.Json } {
+    if kind == .Integer && playdate.Json.path(d) is .Some(_) {
+        playdate.Memory.set_global(JSON_SUM, playdate.Memory.global(JSON_SUM) + integer.to_u64() * 1000)
+    }
+}
+
+@c_fn("st_json_error")
+pub fn on_json_error(_d: std.ffi.MutPtr<playdate.JsonDecoder>, message: Option<std.ffi.CStr>, _line: i32) needs { playdate.Memory } {
+    if message is .Some(_) { playdate.Memory.set_global(JSON_ERRORS, playdate.Memory.global(JSON_ERRORS) + 1) }
+}
+
+const STREAMED: [u8; 15] = [91, 49, 44, 32, 50, 44, 32, 51, 44, 32, 52, 44, 53, 93, 10]
+
+/// Hands out `[1, 2, 3, 4,5]` a few bytes at a time.
+@c_fn("st_json_read")
+pub fn on_json_read(_context: u32, buffer: std.ffi.MutPtr<u8>, size: i32) -> i32 needs { playdate.Memory } {
+    let at = playdate.Memory.global(JSON_AT)
+    if at >= 15 { return 0 }
+    let n = std.num.min(std.num.min(size.to_u64(), 4), 15 - at)
+    playdate.Memory.write_u8(buffer, 0, STREAMED[at..at + n])
+    playdate.Memory.set_global(JSON_AT, at + n)
+    n.to_i32()
+}
+
+/// A checksum of everything written, which depends on the order.
+@c_fn("st_json_write")
+pub fn on_json_write(context: u32, data: std.ffi.MutPtr<u8>, size: i32) needs { playdate.Memory } {
+    if context != 9 { return }
+    let sum = playdate.Memory.global(ENCODED)
+    for i in 0..size {
+        let byte: [u8; 1] = [0]
+        playdate.Memory.read_u8(data, i.to_u32(), mut byte)
+        sum = checksum(sum, byte[0])
+    }
+    playdate.Memory.set_global(ENCODED, sum)
+}
+
+fn checksum(sum: u64, byte: u8) -> u64 { (sum * 31 + byte.to_u64()) % 1000000007 }
+
+@c_fn("st_audio")
+pub fn on_audio(context: u32, left: std.ffi.MutPtr<i16>, _right: std.ffi.MutPtr<i16>, size: i32) -> i32 needs { playdate.Memory } {
+    let silence: [i16; 64] = [0; 64]
+    let at: i32 = 0
+    while at < size {
+        let n = std.num.min(size - at, 64)
+        playdate.Memory.write_i16(left, at.to_u32(), silence[0..n.to_u64()])
+        at += n
+    }
+    playdate.Memory.set_global(AUDIO_CONTEXT, context.to_u64())
+    1
+}
+
+@c_fn("st_lfo")
+pub fn on_lfo(_lfo: std.ffi.MutPtr<playdate.LfoData>, context: u32) -> f32 needs { playdate.Memory } {
+    playdate.Memory.set_global(LFO_CONTEXT, context.to_u64())
+    0.25
+}
+
+@c_fn("st_signal")
+pub fn on_signal(context: u32, _frames: std.ffi.MutPtr<i32>, _value: std.ffi.MutPtr<f32>) -> f32 needs { playdate.Memory } {
+    playdate.Memory.set_global(SIGNAL_CONTEXT, context.to_u64())
+    0.5
+}
+
+@c_fn("st_render")
+pub fn on_render(_context: u32, _left: std.ffi.MutPtr<i32>, _right: Option<std.ffi.MutPtr<i32>>, _size: i32, _rate: u32, _drate: i32) -> i32 { 0 }
+
+@c_fn("st_note_on")
+pub fn on_note_on(context: u32, note: f32, velocity: f32, length: f32) needs { playdate.Memory } {
+    if note > 59.9 && note < 60.1 && velocity == 0.5 && length < 0.0 {
+        playdate.Memory.set_global(SYNTH_NOTE, context.to_u64())
+    }
+}

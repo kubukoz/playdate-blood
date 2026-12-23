@@ -17,9 +17,9 @@ skipping { if ($0 == "}") skipping = 0; next }
 		print line; skipping = 1; next
 	}
 }
-/^declare void @llvm\.trap\(\)/ { print; print "declare void @pd_blood_trap() cold noreturn nounwind"; next }
+/^declare void @llvm\.trap\(\)/ { print; print "declare void @pdb_trap() cold noreturn nounwind"; next }
 {
-	gsub(/call void @llvm\.trap\(\)/, "call void @pd_blood_trap()")
+	gsub(/call void @llvm\.trap\(\)/, "call void @pdb_trap()")
 	$0 = gensub_tls($0)
 	gsub(/ thread_local /, " ")
 	# These would override the compiler flags, and with them the hard-float calling convention.

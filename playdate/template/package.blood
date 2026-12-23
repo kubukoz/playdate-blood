@@ -1,0 +1,7 @@
+Package {
+    name: "@name@"
+    version: "0.1.0"
+    entry: "@name@.main"
+    deps: [Dep { name: "playdate", source: .Path { path: "../playdate" }, allow_ffi: true }]
+    ffi: Ffi { symbols: ["pd_game_*"] }
+}

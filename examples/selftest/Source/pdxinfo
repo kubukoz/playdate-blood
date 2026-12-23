@@ -1,0 +1,6 @@
+name=Blood Self Test
+author=kubukoz
+description=Checks the Blood bindings against the console.
+bundleID=com.kubukoz.blood-selftest
+version=0.1.0
+buildNumber=1

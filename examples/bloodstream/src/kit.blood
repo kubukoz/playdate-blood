@@ -1,0 +1,95 @@
+namespace bloodstream
+
+/// Shades run from 0 (black) to 16 (white).
+const BLACK: i32 = 0
+const WHITE: i32 = 16
+
+/// Which synths play a note.
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Voice { Thump, Blip, Noise }
+
+/// What the game holds on to from the Playdate: fonts, synths and the best score on disk.
+@repr(C)
+pub struct Kit {
+    pub small: playdate.Font
+    pub large: playdate.Font
+    /// Two synths for each voice, taking turns.
+    pub synths: [playdate.Synth; 6]
+    pub turn: u32
+    pub saved_best: i32
+}
+
+priv fn new_synth(wave: playdate.Waveform, release: f32) -> playdate.Synth needs { playdate.Synths } {
+    let s = playdate.Synths.new()
+    playdate.Synths.set_waveform(s, wave)
+    playdate.Synths.set_attack_time(s, 0.005)
+    playdate.Synths.set_decay_time(s, 0.1)
+    playdate.Synths.set_sustain_level(s, 0.6)
+    playdate.Synths.set_release_time(s, release)
+    s
+}
+
+pub fn Kit.new() -> Kit needs { playdate.Api } {
+    let bytes: [u8; 4] = [0; 4]
+    let saved = playdate.read_file("best", mut bytes) ?? 0
+    let best = bytes[0].to_u32() | bytes[1].to_u32() << 8 | bytes[2].to_u32() << 16 | (bytes[3] & 127).to_u32() << 24
+    Kit {
+        // `playdate.Font.load` would say what went wrong, but text-building code would double the
+        // size of the runtime. Without a font, the system's own is used.
+        small: playdate.Graphics.load_font("/System/Fonts/Asheville-Sans-14-Bold.pft")
+        large: playdate.Graphics.load_font("/System/Fonts/Roobert-24-Medium.pft")
+        synths: [
+            new_synth(.Sine, 0.12), new_synth(.Sine, 0.12)
+            new_synth(.Triangle, 0.08), new_synth(.Triangle, 0.08)
+            new_synth(.Noise, 0.08), new_synth(.Noise, 0.08)
+        ]
+        turn: 0
+        saved_best: if saved == 4 { best.to_i32() } else { 0 }
+    }
+}
+
+pub fn Kit.save_best(mut k: Kit, score: i32) needs { playdate.Files } {
+    if score <= k.saved_best { return }
+    let n = score.to_u32()
+    let bytes: [u8; 4] = [(n & 255).to_u8(), (n >> 8 & 255).to_u8(), (n >> 16 & 255).to_u8(), (n >> 24).to_u8()]
+    if playdate.write_file("best", bytes) { k.saved_best = score }
+}
+
+pub fn Kit.note(mut k: Kit, voice: Voice, hz: f32, volume: f32, seconds: f32, delay: f32) needs { playdate.Synths, playdate.Sound } {
+    let first: u64 = match voice { .Thump => 0, .Blip => 2, .Noise => 4 }
+    k.turn ^= 1
+    let at: u32 = if delay > 0.0 { playdate.Sound.time() + (delay * 44100.0).to_u32() } else { 0 }
+    playdate.Synths.play_note(k.synths[first + k.turn.to_u64()], hz, volume, seconds, at)
+}
+
+/// Draws white text that starts at `x`, is centred on it, or ends there.
+pub fn Kit.text(k: Kit, s: [u8], x: i32, y: i32, align: playdate.Align, large: bool) needs { playdate.Graphics } {
+    let font = if large { k.large } else { k.small }
+    let width = playdate.Graphics.text_width(font, s, .Utf8, 0)
+    let left = match align { .Left => x, .Center => x - width / 2, .Right => x - width }
+    playdate.Graphics.set_font(font)
+    let before = playdate.Graphics.set_draw_mode(.FillWhite)
+    let _ = playdate.Graphics.draw_text(s, .Utf8, left, y)
+    let _ = playdate.Graphics.set_draw_mode(before)
+}
+
+fn disc(x: i32, y: i32, r: i32, shade: i32) needs { playdate.Graphics } {
+    playdate.fill_circle(x, y, r, playdate.Color.shade(shade))
+}
+
+fn ring(x: i32, y: i32, r: i32, width: i32, shade: i32) needs { playdate.Graphics } {
+    playdate.draw_circle(x, y, r, width, playdate.Color.shade(shade))
+}
+
+fn line(x1: i32, y1: i32, x2: i32, y2: i32, width: i32, shade: i32) needs { playdate.Graphics } {
+    playdate.Graphics.draw_line(x1, y1, x2, y2, width, playdate.Color.shade(shade))
+}
+
+fn rect(x: i32, y: i32, w: i32, h: i32, shade: i32) needs { playdate.Graphics } {
+    playdate.Graphics.fill_rect(x, y, w, h, playdate.Color.shade(shade))
+}
+
+/// `points` holds x, y pairs.
+fn polygon(points: [i32], shade: i32) needs { playdate.Graphics } {
+    playdate.Graphics.fill_polygon(points, playdate.Color.shade(shade), .NonZero)
+}

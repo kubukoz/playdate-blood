@@ -1,0 +1,50 @@
+namespace @name@
+
+/// Everything the game remembers between frames. It starts as zeros.
+///
+/// It crosses into C and back, so it has to be flat: numbers, bools, handles like
+/// `playdate.Bitmap`, fixed arrays, and `@repr(C)` structs of those.
+@repr(C)
+pub struct Game {
+    pub x: f32
+    pub y: f32
+}
+
+@export("pd_game_size")
+pub fn size() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+/// Runs once.
+@export("pd_game_start")
+pub fn start(mut game: Game) needs { playdate.Api } {
+    playdate.Display.set_refresh_rate(30.0)
+    game.x = 200.0
+    game.y = 120.0
+}
+
+/// Runs every frame. Returns whether anything was drawn.
+@export("pd_game_update")
+pub fn update(mut game: Game) -> bool needs { playdate.Api } {
+    let b = playdate.buttons()
+    if b.held.has(playdate.LEFT) { game.x -= 4.0 }
+    if b.held.has(playdate.RIGHT) { game.x += 4.0 }
+    if b.held.has(playdate.UP) { game.y -= 4.0 }
+    if b.held.has(playdate.DOWN) { game.y += 4.0 }
+    game.x = std.num.clamp(game.x, 0.0, 400.0)
+    game.y = std.num.clamp(game.y, 0.0, 240.0)
+
+    let shade = (playdate.System.crank_angle() / 360.0 * 16.0).to_i32()
+    playdate.Graphics.clear(playdate.WHITE)
+    playdate.fill_circle(game.x.to_i32(), game.y.to_i32(), 30, playdate.Color.shade(shade))
+    playdate.draw_circle(game.x.to_i32(), game.y.to_i32(), 30, 2, playdate.BLACK)
+    let _ = playdate.draw_text("Hello from Blood!", 8, 8)
+    true
+}
+
+/// Never runs. A device build keeps only what `main` reaches, so this reaches every export.
+pub fn main() -> u8 {
+    provide { playdate.Api } {
+        let game = Game { x: 0.0, y: 0.0 }
+        start(mut game)
+        if update(mut game) && size() > 0 { 0 } else { 1 }
+    }
+}

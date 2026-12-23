@@ -1,0 +1,7 @@
+Package {
+    name: "network"
+    version: "0.1.0"
+    entry: "network.main"
+    deps: [Dep { name: "playdate", source: .Path { path: "../../playdate" }, allow_ffi: true }]
+    ffi: Ffi { symbols: ["pd_game_*", "net_*"] }
+}

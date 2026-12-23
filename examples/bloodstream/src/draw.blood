@@ -1,23 +1,5 @@
 namespace bloodstream
 
-/// The Playdate, as `platform/playdate.c` presents it. Shades run from 0 (black) to 16 (white).
-extern service Pd {
-    fn clear(shade: i32) = "pd_clear"
-    fn disc(x: i32, y: i32, r: i32, shade: i32) = "pd_disc"
-    fn ring(x: i32, y: i32, r: i32, width: i32, shade: i32) = "pd_ring"
-    fn line(x1: i32, y1: i32, x2: i32, y2: i32, width: i32, shade: i32) = "pd_line"
-    fn rect(x: i32, y: i32, w: i32, h: i32, shade: i32) = "pd_rect"
-    /// `points` holds x, y pairs.
-    fn polygon(points: [i32], shade: i32) = "pd_polygon"
-    /// `align`: 0 starts at `x`, 1 centres on it, 2 ends there.
-    fn text(s: [u8], x: i32, y: i32, align: i32, large: i32) = "pd_text"
-    /// `voice`: 0 thump, 1 blip, 2 noise.
-    fn note(voice: i32, hz: f32, volume: f32, seconds: f32, delay: f32) = "pd_note"
-    fn save_best(score: i32) = "pd_save_best"
-}
-
-const BLACK: i32 = 0
-const WHITE: i32 = 16
 /// The vessel's radius on screen at depth 1.
 const RADIUS: f32 = 104.0
 
@@ -39,11 +21,11 @@ fn World.centre(w: World, z: f32) -> Point {
 /// The wall's radius at depth `z`, squeezed a little by each heartbeat.
 fn World.radius(w: World, z: f32) -> f32 { RADIUS * (1.0 - 0.05 * w.pulse) / z }
 
-fn World.draw_vessel(w: World) needs { Pd } {
+fn World.draw_vessel(w: World) needs { playdate.Graphics } {
     let whole = std.f32.floor(w.distance)
     let part = w.distance - whole
     let parity = whole.to_i32() % 2
-    Pd.clear(if parity == 0 { 7 } else { 4 })
+    playdate.Graphics.clear(playdate.Color.shade(if parity == 0 { 7 } else { 4 }))
     for i in 0..13 {
         let z = i.to_f32() + 1.0 - part
         if z < 0.42 { continue }
@@ -51,15 +33,15 @@ fn World.draw_vessel(w: World) needs { Pd } {
         let r = w.radius(z)
         let near = std.num.max(7 - i.to_i32() / 2, 0)
         let shade = if (i.to_i32() + parity) % 2 == 0 { near } else { std.num.max(near - 3, 0) }
-        Pd.disc(px(c.x), px(c.y), px(r), shade)
-        if i < 7 { Pd.ring(px(c.x), px(c.y), px(r), if z < 2.0 { 2 } else { 1 }, BLACK) }
+        disc(px(c.x), px(c.y), px(r), shade)
+        if i < 7 { ring(px(c.x), px(c.y), px(r), if z < 2.0 { 2 } else { 1 }, BLACK) }
     }
     let end = w.centre(FAR)
-    Pd.disc(px(end.x), px(end.y), px(w.radius(FAR)), BLACK)
+    disc(px(end.x), px(end.y), px(w.radius(FAR)), BLACK)
 }
 
 /// A slab of plaque: a slice of the ring between the wall and most of the way in.
-fn World.draw_plaque(w: World, thing: Thing) needs { Pd } {
+fn World.draw_plaque(w: World, thing: Thing) needs { playdate.Graphics } {
     let c = w.centre(thing.z)
     let outer = w.radius(thing.z)
     let inner = outer * 0.58
@@ -77,15 +59,15 @@ fn World.draw_plaque(w: World, thing: Thing) needs { Pd } {
         points[back + 1] = px(c.y + (inner + lump) * sa)
     }
     let count = (steps + 1) * 4
-    Pd.polygon(points[0..count], if thing.z < 5.0 { 14 } else { 11 })
+    polygon(points[0..count], if thing.z < 5.0 { 14 } else { 11 })
     let width: i32 = if thing.z < 2.5 { 3 } else if thing.z < 6.0 { 2 } else { 1 }
     for i in 0..count / 2 {
         let j = (i + 1) % (count / 2)
-        Pd.line(points[i * 2], points[i * 2 + 1], points[j * 2], points[j * 2 + 1], width, BLACK)
+        line(points[i * 2], points[i * 2 + 1], points[j * 2], points[j * 2 + 1], width, BLACK)
     }
 }
 
-fn World.draw_virus(w: World, thing: Thing) needs { Pd } {
+fn World.draw_virus(w: World, thing: Thing) needs { playdate.Graphics } {
     let c = w.centre(thing.z)
     let at = w.radius(thing.z) * 0.8
     let x = c.x + at * cos(thing.angle)
@@ -97,30 +79,30 @@ fn World.draw_virus(w: World, thing: Thing) needs { Pd } {
             let a = i.to_f32() * TAU / 8.0 + w.time * 2.0
             let tx = x + r * 1.6 * cos(a)
             let ty = y + r * 1.6 * sin(a)
-            Pd.line(px(x), px(y), px(tx), px(ty), width, WHITE)
-            if thing.z < 3.0 { Pd.disc(px(tx), px(ty), 3, WHITE) }
+            line(px(x), px(y), px(tx), px(ty), width, WHITE)
+            if thing.z < 3.0 { disc(px(tx), px(ty), 3, WHITE) }
         }
     }
-    Pd.disc(px(x), px(y), px(r) + 1, WHITE)
-    Pd.disc(px(x), px(y), px(r * 0.72), BLACK)
-    if thing.z < 4.0 { Pd.disc(px(x - r * 0.2), px(y - r * 0.2), px(r * 0.24), WHITE) }
+    disc(px(x), px(y), px(r) + 1, WHITE)
+    disc(px(x), px(y), px(r * 0.72), BLACK)
+    if thing.z < 4.0 { disc(px(x - r * 0.2), px(y - r * 0.2), px(r * 0.24), WHITE) }
 }
 
-fn World.draw_oxygen(w: World, thing: Thing) needs { Pd } {
+fn World.draw_oxygen(w: World, thing: Thing) needs { playdate.Graphics } {
     let c = w.centre(thing.z)
     let at = w.radius(thing.z) * 0.8
     let x = px(c.x + at * cos(thing.angle))
     let y = px(c.y + at * sin(thing.angle))
     let r = 20.0 / thing.z
-    Pd.disc(x, y, px(r) + 2, BLACK)
-    Pd.disc(x, y, px(r), WHITE)
-    Pd.disc(x, y, px(r * 0.5), 9)
-    Pd.rect(x - px(r * 0.3), y - px(r * 0.1), px(r * 0.6), px(r * 0.2), BLACK)
-    Pd.rect(x - px(r * 0.1), y - px(r * 0.3), px(r * 0.2), px(r * 0.6), BLACK)
+    disc(x, y, px(r) + 2, BLACK)
+    disc(x, y, px(r), WHITE)
+    disc(x, y, px(r * 0.5), 9)
+    rect(x - px(r * 0.3), y - px(r * 0.1), px(r * 0.6), px(r * 0.2), BLACK)
+    rect(x - px(r * 0.1), y - px(r * 0.3), px(r * 0.2), px(r * 0.6), BLACK)
 }
 
 /// Far things first, so near ones cover them.
-fn World.draw_things(w: World, from: f32, to: f32) needs { Pd } {
+fn World.draw_things(w: World, from: f32, to: f32) needs { playdate.Graphics } {
     let limit = from
     loop {
         let next: f32 = to
@@ -148,7 +130,7 @@ fn World.draw_things(w: World, from: f32, to: f32) needs { Pd } {
 }
 
 /// The white cell: a wobbling blob with a nucleus.
-fn World.draw_player(w: World) needs { Pd } {
+fn World.draw_player(w: World) needs { playdate.Graphics } {
     if w.mode == Mode.Over { return }
     if w.invulnerable > 0.0 && (w.invulnerable * 12.0).to_i32() % 2 == 1 { return }
     let c = w.centre(1.0)
@@ -166,18 +148,18 @@ fn World.draw_player(w: World) needs { Pd } {
         rim[i * 2] = px(x + (r + 3.0) * cos(a))
         rim[i * 2 + 1] = px(y + (r + 3.0) * sin(a))
     }
-    Pd.polygon(rim, BLACK)
-    Pd.polygon(edge, WHITE)
-    Pd.disc(px(x + 3.0 * sin(w.time * 4.0)), px(y + 2.0 * cos(w.time * 3.0)), 7, 8)
-    Pd.disc(px(x - 5.0), px(y - 3.0), 2, BLACK)
-    Pd.disc(px(x + 5.0), px(y - 3.0), 2, BLACK)
+    polygon(rim, BLACK)
+    polygon(edge, WHITE)
+    disc(px(x + 3.0 * sin(w.time * 4.0)), px(y + 2.0 * cos(w.time * 3.0)), 7, 8)
+    disc(px(x - 5.0), px(y - 3.0), 2, BLACK)
+    disc(px(x + 5.0), px(y - 3.0), 2, BLACK)
     if w.charge == FULL_CHARGE {
-        Pd.ring(px(x), px(y), 23 + px(3.0 * w.pulse), 2, WHITE)
+        ring(px(x), px(y), 23 + px(3.0 * w.pulse), 2, WHITE)
     }
 }
 
 /// Writes `n` in decimal without touching the heap.
-fn draw_number(n: i32, x: i32, y: i32, align: i32, large: i32) needs { Pd } {
+fn draw_number(kit: Kit, n: i32, x: i32, y: i32) needs { playdate.Graphics } {
     let digits: [u8; 10] = [48; 10]
     let at: u64 = 10
     let rest = std.num.max(n, 0)
@@ -187,106 +169,106 @@ fn draw_number(n: i32, x: i32, y: i32, align: i32, large: i32) needs { Pd } {
         rest = rest / 10
         if rest == 0 { break }
     }
-    Pd.text(digits[at..10], x, y, align, large)
+    kit.text(digits[at..10], x, y, .Left, false)
 }
 
-fn World.draw_hud(w: World) needs { Pd } {
-    Pd.rect(0, 0, 76, 24, BLACK)
-    draw_number(w.score, 8, 4, 0, 0)
+fn World.draw_hud(w: World, kit: Kit) needs { playdate.Graphics } {
+    rect(0, 0, 76, 24, BLACK)
+    draw_number(kit, w.score, 8, 4)
     if w.combo > 1 {
-        Pd.rect(0, 24, 40, 22, BLACK)
-        Pd.text("x", 8, 26, 0, 0)
-        draw_number(w.combo, 19, 26, 0, 0)
+        rect(0, 24, 40, 22, BLACK)
+        kit.text("x", 8, 26, .Left, false)
+        draw_number(kit, w.combo, 19, 26)
     }
-    Pd.rect(334, 0, 66, 24, BLACK)
+    rect(334, 0, 66, 24, BLACK)
     for i in 0..MAX_LIVES {
         let x = 348 + i * 19
-        if i < w.lives { Pd.disc(x, 12, 7, WHITE) } else { Pd.ring(x, 12, 7, 1, WHITE) }
-        if i < w.lives { Pd.disc(x, 12, 3, 8) }
+        if i < w.lives { disc(x, 12, 7, WHITE) } else { ring(x, 12, 7, 1, WHITE) }
+        if i < w.lives { disc(x, 12, 3, 8) }
     }
     // Antibody charge.
-    Pd.rect(0, 218, 88, 22, BLACK)
+    rect(0, 218, 88, 22, BLACK)
     for i in 0..FULL_CHARGE {
-        Pd.rect(6 + i * 10, 225, 8, 9, if i < w.charge { WHITE } else { 4 })
+        rect(6 + i * 10, 225, 8, 9, if i < w.charge { WHITE } else { 4 })
     }
     if w.charge == FULL_CHARGE && w.pulse > 0.25 {
-        Pd.rect(88, 218, 24, 22, BLACK)
-        Pd.text("A", 94, 221, 0, 0)
+        rect(88, 218, 24, 22, BLACK)
+        kit.text("A", 94, 221, .Left, false)
     }
 }
 
-pub fn World.draw(w: World, docked: bool) needs { Pd } {
+pub fn World.draw(w: World, kit: Kit, docked: bool) needs { playdate.Graphics } {
     w.draw_vessel()
     w.draw_things(99.0, 1.0)
     if w.burst_z > 0.0 {
         let c = w.centre(w.burst_z)
-        Pd.ring(px(c.x), px(c.y), px(w.radius(w.burst_z)), px(12.0 / w.burst_z) + 2, WHITE)
+        ring(px(c.x), px(c.y), px(w.radius(w.burst_z)), px(12.0 / w.burst_z) + 2, WHITE)
     }
     w.draw_player()
     w.draw_things(1.0, 0.0)
     let blink = w.mode_time - std.f32.floor(w.mode_time) < 0.65
     match w.mode {
         .Title => {
-            Pd.rect(0, 0, 400, 44, BLACK)
-            Pd.rect(0, 41, 400, 1, WHITE)
-            Pd.text("BLOODSTREAM", 200, 8, 1, 1)
-            Pd.rect(90, 194, 220, 46, BLACK)
-            if blink { Pd.text("Press A to circulate", 200, 199, 1, 0) }
+            rect(0, 0, 400, 44, BLACK)
+            rect(0, 41, 400, 1, WHITE)
+            kit.text("BLOODSTREAM", 200, 8, .Center, true)
+            rect(90, 194, 220, 46, BLACK)
+            if blink { kit.text("Press A to circulate", 200, 199, .Center, false) }
             if w.best > 0 {
-                Pd.text("Best", 194, 219, 2, 0)
-                draw_number(w.best, 202, 219, 0, 0)
+                kit.text("Best", 194, 219, .Right, false)
+                draw_number(kit, w.best, 202, 219)
             } else {
-                Pd.text("Crank to steer", 200, 219, 1, 0)
+                kit.text("Crank to steer", 200, 219, .Center, false)
             }
         }
         .Playing => {
-            w.draw_hud()
+            w.draw_hud(kit)
             if docked && w.mode_time < 5.0 {
-                Pd.rect(100, 196, 200, 24, BLACK)
-                Pd.text("Undock the crank!", 200, 199, 1, 0)
+                rect(100, 196, 200, 24, BLACK)
+                kit.text("Undock the crank!", 200, 199, .Center, false)
             }
         }
         .Over => {
-            Pd.rect(0, 62, 400, 116, BLACK)
-            Pd.rect(0, 65, 400, 1, WHITE)
-            Pd.rect(0, 174, 400, 1, WHITE)
-            Pd.text("FLATLINE", 200, 74, 1, 1)
-            Pd.text("Score", 194, 112, 2, 0)
-            draw_number(w.score, 202, 112, 0, 0)
-            Pd.text("Best", 194, 132, 2, 0)
-            draw_number(w.best, 202, 132, 0, 0)
-            if blink && w.mode_time > 0.7 { Pd.text("A to try again", 200, 152, 1, 0) }
+            rect(0, 62, 400, 116, BLACK)
+            rect(0, 65, 400, 1, WHITE)
+            rect(0, 174, 400, 1, WHITE)
+            kit.text("FLATLINE", 200, 74, .Center, true)
+            kit.text("Score", 194, 112, .Right, false)
+            draw_number(kit, w.score, 202, 112)
+            kit.text("Best", 194, 132, .Right, false)
+            draw_number(kit, w.best, 202, 132)
+            if blink && w.mode_time > 0.7 { kit.text("A to try again", 200, 152, .Center, false) }
         }
     }
 }
 
-pub fn World.play_sounds(w: World) needs { Pd } {
+pub fn World.play_sounds(w: World, mut kit: Kit) needs { playdate.Files, playdate.Sound, playdate.Synths } {
     let e = w.events
     let quiet: f32 = if w.mode == Mode.Title { 0.4 } else { 1.0 }
     if w.mode != Mode.Over {
-        if e.lub { Pd.note(0, 58.0, 0.7 * quiet, 0.09, 0.0) }
-        if e.dub { Pd.note(0, 46.0, 0.5 * quiet, 0.12, 0.0) }
+        if e.lub { kit.note(.Thump, 58.0, 0.7 * quiet, 0.09, 0.0) }
+        if e.dub { kit.note(.Thump, 46.0, 0.5 * quiet, 0.12, 0.0) }
     }
-    if e.started { Pd.save_best(w.best) }
+    if e.started { kit.save_best(w.best) }
     if w.mode == Mode.Title { return }
     if e.ate {
         // Each step of a combo climbs a whole tone.
         let hz: f32 = 392.0
         for _ in 1..w.combo { hz *= 1.122462 }
-        Pd.note(1, hz, 0.35, 0.06, 0.0)
-        Pd.note(1, hz * 1.5, 0.3, 0.08, 0.06)
+        kit.note(.Blip, hz, 0.35, 0.06, 0.0)
+        kit.note(.Blip, hz * 1.5, 0.3, 0.08, 0.06)
     }
     if e.healed {
-        Pd.note(1, 523.25, 0.35, 0.1, 0.0)
-        Pd.note(1, 783.99, 0.35, 0.18, 0.1)
+        kit.note(.Blip, 523.25, 0.35, 0.1, 0.0)
+        kit.note(.Blip, 783.99, 0.35, 0.18, 0.1)
     }
-    if e.hurt { Pd.note(2, 220.0, 0.5, 0.2, 0.0) }
+    if e.hurt { kit.note(.Noise, 220.0, 0.5, 0.2, 0.0) }
     if e.burst {
-        Pd.note(2, 1400.0, 0.4, 0.4, 0.0)
-        Pd.note(1, 196.0, 0.4, 0.3, 0.0)
+        kit.note(.Noise, 1400.0, 0.4, 0.4, 0.0)
+        kit.note(.Blip, 196.0, 0.4, 0.3, 0.0)
     }
     if e.died {
-        Pd.save_best(w.best)
-        Pd.note(1, 880.0, 0.3, 1.6, 0.25)
+        kit.save_best(w.best)
+        kit.note(.Blip, 880.0, 0.3, 1.6, 0.25)
     }
 }

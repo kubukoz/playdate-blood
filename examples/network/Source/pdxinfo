@@ -1,0 +1,6 @@
+name=Blood Network
+author=kubukoz
+description=Fetches a page over HTTP and TCP, from Blood.
+bundleID=com.kubukoz.blood-network
+version=0.1.0
+buildNumber=1

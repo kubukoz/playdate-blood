@@ -1,0 +1,357 @@
+/// Runs the bindings on a real console or in the Simulator, shows what failed and writes every
+/// result to `results.txt` in the data folder.
+namespace selftest
+
+@repr(C)
+pub struct Game {
+    pub log: playdate.File
+    pub passed: i32
+    pub failed: i32
+    pub frames: i32
+    pub lfo: playdate.Lfo
+    pub signal: playdate.Signal
+    pub source: playdate.SoundSource
+}
+
+fn Game.check(mut g: Game, name: str, ok: bool) needs { playdate.Api } {
+    if ok { g.passed += 1 } else {
+        g.failed += 1
+        let _ = playdate.draw_text(name, 8, 20 + 18 * g.failed)
+        playdate.System.log("FAIL $name")
+    }
+    let _ = playdate.Files.write(g.log, if ok { "ok   $name\n" } else { "FAIL $name\n" })
+    let _ = playdate.Files.flush(g.log) // So that a crash leaves what came before it.
+}
+
+@export("pd_game_size")
+pub fn size() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+@export("pd_game_start")
+pub fn start(mut g: Game) needs { playdate.Api, Callbacks } {
+    playdate.Graphics.clear(playdate.WHITE)
+    g.log = playdate.Files.open("results.txt", playdate.WRITE)
+    g.graphics()
+    g.bitmaps()
+    g.system()
+    g.files()
+    g.sprites()
+    g.json()
+    g.sound()
+    g.sweep()
+    let _ = playdate.Files.flush(g.log)
+}
+
+@export("pd_game_update")
+pub fn update(mut g: Game) -> bool needs { playdate.Api, Callbacks } {
+    g.frames += 1
+    if g.frames != 30 { return false }
+    g.check("audio source callback runs", playdate.Memory.global(AUDIO_CONTEXT) == 81)
+    g.check("lfo callback runs", playdate.Memory.global(LFO_CONTEXT) == 82)
+    g.check("signal callback runs", playdate.Memory.global(SIGNAL_CONTEXT) == 83)
+    g.check("generator note callback gets floats", playdate.Memory.global(SYNTH_NOTE) == 84)
+    let _ = playdate.Sound.remove_source(g.source)
+    let done = "${g.passed} passed, ${g.failed} failed"
+    let _ = playdate.draw_text(done, 8, 8)
+    playdate.System.log(done)
+    let _ = playdate.Files.write(g.log, "$done\n")
+    let _ = playdate.Files.close(g.log)
+    let _ = playdate.Files.mkdir("done")
+    true
+}
+
+@export("pd_game_event")
+pub fn event(mut g: Game, kind: u32, _arg: u32) needs { playdate.System } {
+    playdate.System.log("event $kind after ${g.frames} frames")
+}
+
+fn row(y: u32) -> [u8; 4] needs { playdate.Graphics } {
+    let b: [u8; 4] = [0; 4]
+    let _ = playdate.Graphics.read_frame(y * 52, mut b)
+    b
+}
+
+fn Game.graphics(mut g: Game) needs { playdate.Api } {
+    playdate.Graphics.fill_rect(0, 200, 16, 8, playdate.BLACK)
+    g.check("fill_rect", row(200) == [0, 0, 255, 255])
+    playdate.Graphics.fill_rect(0, 200, 16, 8, playdate.Color.shade(8))
+    g.check("shade is a checkerboard", row(200) == [0xaa, 0xaa, 255, 255] && row(201) == [0x55, 0x55, 255, 255])
+    playdate.Graphics.set_pattern(3, [0xf0, 0x0f, 0xf0, 0x0f, 0xf0, 0x0f, 0xf0, 0x0f])
+    playdate.Graphics.fill_rect(0, 200, 16, 8, playdate.Color.pattern(3))
+    g.check("pattern", row(200) == [0xf0, 0xf0, 255, 255] && row(201) == [0x0f, 0x0f, 255, 255])
+    let b = playdate.Graphics.new_bitmap(8, 8, playdate.WHITE)
+    let _ = playdate.Graphics.write_bitmap(b, 0, [0x81])
+    playdate.Graphics.set_pattern_from_bitmap(4, b, 0, 0)
+    playdate.Graphics.fill_rect(0, 200, 16, 8, playdate.Color.pattern(4))
+    g.check("pattern from bitmap", row(200) == [0x81, 0x81, 255, 255] && row(201) == [255, 255, 255, 255])
+    playdate.Graphics.free_bitmap(b)
+    playdate.Graphics.fill_polygon([0, 200, 16, 200, 16, 208, 0, 208], playdate.BLACK, .NonZero)
+    g.check("polygon", row(203) == [0, 0, 255, 255])
+    playdate.Graphics.fill_rect(0, 200, 32, 8, playdate.WHITE)
+    let _ = playdate.Graphics.write_frame(200 * 52, [1, 2, 3])
+    g.check("write_frame", row(200) == [1, 2, 3, 255])
+    playdate.Graphics.fill_rect(0, 200, 32, 8, playdate.WHITE)
+    g.check("draw mode returns the last one", playdate.Graphics.set_draw_mode(.Nxor) == .Copy && playdate.Graphics.set_draw_mode(.Copy) == .Nxor)
+
+    let missing = try { playdate.Font.load("nope")?; false } catch { playdate.LoadError { message } => message.len() > 0 }
+    g.check("loading a missing font fails with a message", missing)
+    let font = try { playdate.Font.load("/System/Fonts/Asheville-Sans-14-Bold.pft")? } catch { playdate.LoadError { .. } => playdate.Font.none() }
+    g.check("font loads", !font.is_none() && playdate.Graphics.font_height(font) > 8)
+    // Two characters in four bytes. Counting bytes as characters would read on into the x's.
+    let two: [u8; 8] = [0xc3, 0xa9, 0xc3, 0xa9, 0, 0, 0, 0]
+    let alone = playdate.Graphics.text_width(font, two[0..4], .Utf8, 0)
+    for i in 4..8 { two[i] = 120 }
+    g.check("text length is in characters", alone > 0 && playdate.Graphics.text_width(font, two[0..4], .Utf8, 0) == alone)
+    playdate.Graphics.set_font(font)
+    let page = playdate.Graphics.font_page(font, 65)
+    let glyph = playdate.Bitmap.none()
+    let advance: i32 = 0
+    let a = playdate.Graphics.page_glyph(page, 65, mut glyph, mut advance)
+    g.check("glyph", !a.is_none() && !glyph.is_none() && advance > 0)
+}
+
+fn Game.bitmaps(mut g: Game) needs { playdate.Api } {
+    let b = playdate.Graphics.new_bitmap(40, 10, playdate.BLACK)
+    let info = playdate.BitmapInfo.zero()
+    playdate.Graphics.bitmap_info(b, mut info)
+    g.check("bitmap info", info.width == 40 && info.height == 10 && info.row_bytes >= 5 && !info.has_mask)
+    g.check("bitmap pixel", playdate.Graphics.bitmap_pixel(b, 3, 3) == .Black)
+    playdate.Graphics.push_context(b)
+    playdate.Graphics.set_pixel(3, 3, playdate.WHITE)
+    playdate.Graphics.pop_context()
+    let byte: [u8; 1] = [0]
+    let _ = playdate.Graphics.read_bitmap(b, info.row_bytes.to_u32() * 3, mut byte)
+    g.check("drawing into a bitmap", playdate.Graphics.bitmap_pixel(b, 3, 3) == .White && byte[0] == 0x10)
+    let everywhere = playdate.Edges { left: 0, right: 400, top: 0, bottom: 240 }
+    g.check("mask collision", playdate.Graphics.check_mask_collision(b, 0, 0, .None, b, 20, 5, .None, everywhere)
+        && !playdate.Graphics.check_mask_collision(b, 0, 0, .None, b, 60, 5, .None, everywhere))
+    let table = playdate.Graphics.new_bitmap_table(3, 8, 8)
+    let count: i32 = 0
+    let across: i32 = 0
+    playdate.Graphics.bitmap_table_info(table, mut count, mut across)
+    g.check("bitmap table", count == 3)
+    let map = playdate.TileMaps.new()
+    playdate.TileMaps.set_image_table(map, table)
+    playdate.TileMaps.set_size(map, 3, 2)
+    fill_tiles(map)
+    let wide: i32 = 0
+    let high: i32 = 0
+    playdate.TileMaps.size(map, mut wide, mut high)
+    let _ = playdate.text_width(playdate.Font.none(), "reuse the stack that held the tiles")
+    g.check("tile map", wide == 3 && high == 2 && playdate.TileMaps.tile_at_position(map, 1, 1) == 2 && playdate.TileMaps.tile_at_position(map, 2, 0) == 1)
+    playdate.TileMaps.free(map)
+    playdate.Graphics.free_bitmap_table(table)
+    playdate.Graphics.free_bitmap(b)
+}
+
+fn fill_tiles(map: playdate.TileMap) needs { playdate.TileMaps } {
+    let tiles: [u16; 6] = [0, 1, 1, 0, 2, 0]
+    playdate.TileMaps.set_tiles(map, tiles, 3)
+}
+
+fn Game.system(mut g: Game) needs { playdate.Api, Callbacks } {
+    let date = playdate.DateTime.zero()
+    playdate.System.convert_epoch_to_date_time(0, mut date)
+    g.check("epoch to date", date.year == 2000 && date.month == 1 && date.day == 1 && date.weekday == 6)
+    let then = playdate.DateTime { year: 2026, month: 12, day: 23, weekday: 3, hour: 13, minute: 14, second: 15 }
+    playdate.System.convert_epoch_to_date_time(playdate.System.convert_date_time_to_epoch(then), mut date)
+    g.check("date round trip", date.year == 2026 && date.month == 12 && date.day == 23 && date.hour == 13 && date.second == 15)
+    let ms: u32 = 5000
+    g.check("epoch", playdate.System.seconds_since_epoch(mut ms) > 800000000 && ms < 1000)
+    let info = playdate.SystemInfo.zero()
+    playdate.System.system_info(mut info)
+    g.check("system info", info.os_version >= 20000 && info.language == playdate.System.language())
+    let crank = playdate.System.crank_angle()
+    g.check("crank angle", crank >= 0.0 && crank <= 360.0)
+    let battery = playdate.System.battery_percentage()
+    g.check("battery", battery >= 0.0 && battery <= 100.5)
+    let b = playdate.buttons()
+    g.check("buttons", b.held.bits < 64 && b.pushed.bits < 64)
+
+    let item = playdate.System.add_menu_item("From Blood", .Some(Callbacks.menu()), 85)
+    let _ = playdate.System.add_menu_item("Overwrites the title", .None, 0)
+    g.check("menu item title", (playdate.System.menu_item_title(item) ?? "") == "From Blood")
+    g.check("menu item userdata", playdate.System.menu_item_userdata(item) == 85)
+    playdate.System.remove_all_menu_items()
+    let choice = playdate.System.add_options_menu_item("Level", "Easy\nNormal\nHard", .None, 0)
+    playdate.System.set_menu_item_value(choice, 2)
+    g.check("menu item value", playdate.System.menu_item_value(choice) == 2)
+    let tick = playdate.System.add_checkmark_menu_item("Music", 1, .Some(Callbacks.menu()), 86)
+    g.check("checkmark menu item", playdate.System.menu_item_value(tick) == 1)
+}
+
+fn Game.files(mut g: Game) needs { playdate.Api, Callbacks } {
+    let long = "a-name-that-is-long-enough-to-need-the-heap-since-it-does-not-fit-in-the-buffer-on-the-stack-for-short-ones.txt"
+    g.check("long path", playdate.write_file(long, "x") && playdate.Files.unlink(long, false) == 0)
+    g.check("write_file", playdate.write_file("test.txt", "hello, blood"))
+    let all: [u8; 32] = [0; 32]
+    let n = playdate.read_file("test.txt", mut all) ?? 0
+    g.check("read_file", n == 12 && (std.bytes.to_str(all[0..n]) ?? "") == "hello, blood")
+    g.check("read_file of nothing", playdate.read_file("missing", mut all) is .None)
+    let stat = playdate.FileStat.zero()
+    g.check("stat", playdate.Files.stat("test.txt", mut stat) == 0 && stat.size == 12 && stat.is_dir == 0 && stat.year >= 2000)
+    let _ = playdate.Files.unlink("renamed.txt", false)
+    g.check("rename", playdate.Files.rename("test.txt", "renamed.txt") == 0)
+    let _ = playdate.Files.list("/", .Some(Callbacks.list()), 42, false)
+    g.check("list callback gets text and context", playdate.Memory.global(LISTED) == 42)
+    let f = playdate.Files.open("renamed.txt", playdate.READ_DATA)
+    let _ = playdate.Files.seek(f, -5, .End)
+    let last: [u8; 5] = [0; 5]
+    let _ = playdate.Files.read(f, mut last)
+    g.check("seek and tell", (std.bytes.to_str(last) ?? "") == "blood" && playdate.Files.tell(f) == 12)
+    let _ = playdate.Files.close(f)
+    g.check("file error", playdate.Files.open("missing", playdate.READ_DATA).is_none() && playdate.Files.error() is .Some(_))
+}
+
+fn new_box(x: f32, y: f32, tag: u8) -> playdate.Sprite needs { playdate.Sprites } {
+    let s = playdate.Sprites.new()
+    playdate.Sprites.set_bounds(s, playdate.Rect { x, y, width: 20.0, height: 10.0 })
+    playdate.Sprites.set_collide_rect(s, playdate.Rect { x: 0.0, y: 0.0, width: 20.0, height: 10.0 })
+    playdate.Sprites.set_tag(s, tag)
+    playdate.Sprites.add(s)
+    s
+}
+
+fn Game.sprites(mut g: Game) needs { playdate.Api, Callbacks } {
+    let a = new_box(200.0, 50.0, 7)
+    let b = new_box(300.0, 50.0, 9)
+    let r = playdate.Rect.zero()
+    playdate.Sprites.bounds(b, mut r)
+    g.check("sprite bounds", r.x == 300.0 && r.y == 50.0 && r.width == 20.0 && r.height == 10.0)
+    playdate.Sprites.set_z_index(b, -300)
+    g.check("negative z index", playdate.Sprites.z_index(b) == -300)
+    playdate.Sprites.set_userdata(b, 4000000000)
+    playdate.Sprites.set_update_function(b, .Some(Callbacks.update()))
+    playdate.Sprites.set_draw_function(b, .Some(Callbacks.draw()))
+    playdate.Sprites.update_and_draw()
+    g.check("sprite update callback", playdate.Memory.global(SPRITE_UPDATED) == 4000000000)
+    g.check("sprite draw callback gets two rectangles", playdate.Memory.global(SPRITE_DRAWN) == 1)
+
+    playdate.Sprites.set_collision_response_function(a, .Some(Callbacks.filter()))
+    let hits: [playdate.Collision; 2] = [playdate.Collision.zero(); 2]
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let n = playdate.Sprites.check_collisions(a, 310.0, 55.0, mut x, mut y, mut hits)
+    g.check("collision filter callback", playdate.Memory.global(FILTERED) == 7009)
+    g.check("collision", n == 1 && hits[0].sprite == a && hits[0].other == b && hits[0].response == .Bounce && hits[0].normal_x == -1 && !hits[0].overlaps)
+    g.check("collision rectangles", hits[0].other_rect.x == 300.0 && hits[0].other_rect.height == 10.0 && hits[0].touch_x == 280.0 && hits[0].time > 0.0 && hits[0].time < 1.0)
+    let none: [playdate.Collision; 0] = []
+    let moved = playdate.Sprites.move_with_collisions(a, 310.0, 55.0, mut x, mut y, mut none)
+    let now_x: f32 = 0.0
+    let now_y: f32 = 0.0
+    playdate.Sprites.position(a, mut now_x, mut now_y)
+    g.check("move_with_collisions without room for results", moved == 1 && now_x == x && now_y == y)
+
+    let found: [playdate.Sprite; 4] = [playdate.Sprite.none(); 4]
+    g.check("query at a point", playdate.Sprites.at_point(305.0, 55.0, mut found) == 1 && found[0] == b)
+    let line: [playdate.LineHit; 4] = [playdate.LineHit.zero(); 4]
+    playdate.Sprites.move_to(a, 100.0, 200.0)
+    g.check("query along a line", playdate.Sprites.hits_along_line(290.0, 55.0, 330.0, 55.0, mut line) == 1 && line[0].sprite == b && line[0].enter_x == 300.0 && line[0].exit == 0.75)
+    g.check("sprite count", playdate.Sprites.count() == 2)
+    playdate.Sprites.remove_many([a, b])
+    g.check("remove_many", playdate.Sprites.count() == 0)
+    playdate.Sprites.free(a)
+    playdate.Sprites.free(b)
+}
+
+fn Game.json(mut g: Game) needs { playdate.Api, Callbacks } {
+    let h = playdate.Json.handlers(0)
+    playdate.Json.set_handlers(h, .Some(Callbacks.json_error()), .None, .None, .Some(Callbacks.json_key()), .None, .Some(Callbacks.json_index()), .None)
+    let out = playdate.JsonResult.zero()
+    let text = "{\"int\": -5, \"float\": 2.5, \"yes\": true, \"text\": \"h\u{e9}\", \"list\": [1, 2, 3]}"
+    let ok = playdate.Json.decode_string(text, h, 77, mut out)
+    g.check("json decodes", ok && out.kind == .Table)
+    g.check("json values", playdate.Memory.global(JSON_SUM) == 6111)
+    g.check("json text", playdate.Memory.global(JSON_TEXT) == 1)
+    playdate.Memory.set_global(JSON_SUM, 0)
+    let _ = playdate.Json.decode(.Some(Callbacks.json_read()), h, 0, mut out)
+    g.check("json from a reader", out.kind == .Array && playdate.Memory.global(JSON_SUM) == 15000)
+    let bad = playdate.Json.decode_string("{oops", h, 77, mut out)
+    g.check("json error callback", !bad && playdate.Memory.global(JSON_ERRORS) > 0)
+
+    let e = playdate.Json.new_encoder(.Some(Callbacks.json_write()), 9, false)
+    playdate.Json.start_table(e)
+    playdate.Json.add_table_member(e, "a")
+    playdate.Json.start_array(e)
+    playdate.Json.add_array_member(e)
+    playdate.Json.write_int(e, -7)
+    playdate.Json.add_array_member(e)
+    playdate.Json.write_bool(e, true)
+    playdate.Json.add_array_member(e)
+    playdate.Json.write_string(e, "hi")
+    playdate.Json.end_array(e)
+    playdate.Json.end_table(e)
+    playdate.Json.free_encoder(e)
+    let want: u64 = 0
+    let expected: [u8] = "{\"a\":[-7,true,\"hi\"]}"
+    for i in 0..expected.len() { want = checksum(want, expected[i]) }
+    g.check("json encodes", playdate.Memory.global(ENCODED) == want)
+}
+
+fn Game.sound(mut g: Game) needs { playdate.Api, Callbacks } {
+    let samples: [u8; 200] = [128; 200]
+    samples[50] = 7
+    let s = playdate.Samples.from_data(samples, .Mono8, 22050)
+    let info = playdate.SampleInfo.zero()
+    playdate.Samples.info(s, mut info)
+    g.check("sample info", info.format == .Mono8 && info.sample_rate == 22050 && info.bytes == 200)
+    let some: [u8; 3] = [0; 3]
+    let n = playdate.Samples.read(s, 49, mut some)
+    g.check("sample data", n == 3 && some == [128, 7, 128])
+    let length = playdate.Samples.length(s)
+    g.check("sample length", length > 0.0089 && length < 0.0092)
+    let player = playdate.SamplePlayers.new()
+    playdate.SamplePlayers.set_sample(player, s)
+    playdate.SamplePlayers.set_volume(player, 0.25, 0.75)
+    let left: f32 = 0.0
+    let right: f32 = 0.0
+    playdate.Sources.volume(player.source(), mut left, mut right)
+    g.check("a player is a source", left == 0.25 && right == 0.75)
+
+    let t = playdate.Tracks.new()
+    playdate.Tracks.add_note_event(t, 4, 2, 61.0, 0.5)
+    let step: u32 = 0
+    let len: u32 = 0
+    let note: f32 = 0.0
+    let velocity: f32 = 0.0
+    g.check("track note", playdate.Tracks.note_at_index(t, 0, mut step, mut len, mut note, mut velocity) && step == 4 && len == 2 && note == 61.0 && velocity > 0.49 && velocity < 0.51)
+    g.check("track length", playdate.Tracks.length(t) == 6)
+    let q = playdate.Sequences.new()
+    playdate.Sequences.set_tempo(q, 12.5)
+    g.check("sequence tempo", playdate.Sequences.tempo(q) == 12.5)
+
+    let echo = playdate.DelayLines.new(4410, false)
+    let c = playdate.Sound.default_channel()
+    g.check("effect on a channel", playdate.Channels.add_effect(c, echo.effect()) && playdate.Channels.remove_effect(c, echo.effect()))
+    playdate.Channels.set_volume(c, 0.5)
+    g.check("channel volume", playdate.Channels.volume(c) == 0.5)
+    playdate.Channels.set_volume(c, 1.0)
+
+    g.source = playdate.Sound.add_source(.Some(Callbacks.audio()), 81, false)
+    g.lfo = playdate.Lfos.new(.Function)
+    playdate.Lfos.set_function(g.lfo, .Some(Callbacks.lfo()), 82, false)
+    g.signal = playdate.Signals.new(.Some(Callbacks.signal()), .None, .None, .None, 83)
+    let voice = playdate.Synths.new()
+    playdate.Synths.set_waveform(voice, .Sine)
+    playdate.Synths.set_volume(voice, 0.01, 0.01)
+    playdate.Synths.set_frequency_modulator(voice, g.lfo.value())
+    playdate.Synths.set_amplitude_modulator(voice, g.signal.value())
+    playdate.Synths.play_midi_note(voice, 60.0, 0.1, 0.5, 0)
+    g.check("modulator round trip", playdate.Synths.frequency_modulator(voice) == g.lfo.value())
+    let made = playdate.Synths.new()
+    playdate.Synths.set_generator(made, false, .Some(Callbacks.render()), .Some(Callbacks.note_on()), .None, .None, .None, .None, 84)
+    playdate.Synths.play_midi_note(made, 60.0, 0.5, -1.0, 0)
+    g.check("network status", playdate.Network.status() == .NotConnected || playdate.Network.status() == .Connected || playdate.Network.status() == .NotAvailable)
+}
+
+/// Never runs. A device build keeps only what `main` reaches, so this reaches every export.
+pub fn main() -> u8 {
+    provide { playdate.Api, Callbacks } {
+        let g = Game {
+            log: playdate.File.none(), passed: 0, failed: 0, frames: 0
+            lfo: playdate.Lfo.none(), signal: playdate.Signal.none(), source: playdate.SoundSource.none()
+        }
+        start(mut g)
+        event(mut g, 0, 0)
+        if update(mut g) && size() > 0 { 0 } else { 1 }
+    }
+}

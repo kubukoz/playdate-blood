@@ -1,0 +1,6 @@
+name=@title@
+author=
+description=
+bundleID=com.example.@name@
+version=0.1.0
+buildNumber=1

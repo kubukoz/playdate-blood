@@ -1,0 +1,196 @@
+/// Fetches a page over HTTP, then again over a bare TCP connection. The Playdate asks the player
+/// for permission first. Progress goes on the screen and to `results.txt` in the data folder.
+namespace network
+
+const HOST: str = "example.com"
+
+// The callbacks' notes for `update`, in `Memory`'s globals.
+const ALLOWED: u32 = 0
+const HEADERS: u32 = 1
+const HEADERS_READ: u32 = 2
+const COMPLETE: u32 = 3
+const OPENED: u32 = 4
+const WIFI: u32 = 5
+
+extern service Callbacks {
+    @c_symbol("net_access") fn access() -> std.ffi.CFn<fn(bool, u32) -> ()>
+    @c_symbol("net_wifi") fn wifi() -> std.ffi.CFn<fn(playdate.NetError) -> ()>
+    @c_symbol("net_header") fn header() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.HttpConnectionData>, std.ffi.CStr, std.ffi.CStr) -> ()>
+    @c_symbol("net_headers_read") fn headers_read() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.HttpConnectionData>) -> ()>
+    @c_symbol("net_complete") fn complete() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.HttpConnectionData>) -> ()>
+    @c_symbol("net_opened") fn opened() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.TcpConnectionData>, playdate.NetError, u32) -> ()>
+}
+
+/// 1 for yes, 2 for no.
+@c_fn("net_access")
+pub fn on_access(allowed: bool, context: u32) needs { playdate.Memory } {
+    if context == 5 { playdate.Memory.set_global(ALLOWED, if allowed { 1 } else { 2 }) }
+}
+
+@c_fn("net_wifi")
+pub fn on_wifi(error: playdate.NetError) needs { playdate.Memory } {
+    playdate.Memory.set_global(WIFI, if error == playdate.NET_OK { 1 } else { 2 })
+}
+
+@c_fn("net_header")
+pub fn on_header(_c: std.ffi.MutPtr<playdate.HttpConnectionData>, key: std.ffi.CStr, value: std.ffi.CStr) needs { playdate.Memory } {
+    if key.len() > 0 && value.len() > 0 { playdate.Memory.set_global(HEADERS, playdate.Memory.global(HEADERS) + 1) }
+}
+
+/// Notes the connection's userdata, to show that the pointer is the right one.
+@c_fn("net_headers_read")
+pub fn on_headers_read(c: std.ffi.MutPtr<playdate.HttpConnectionData>) needs { playdate.Memory, playdate.Http } {
+    playdate.Memory.set_global(HEADERS_READ, playdate.Http.userdata(playdate.HttpConnection.from_ptr(c)).to_u64())
+}
+
+@c_fn("net_complete")
+pub fn on_complete(_c: std.ffi.MutPtr<playdate.HttpConnectionData>) needs { playdate.Memory } {
+    playdate.Memory.set_global(COMPLETE, 1)
+}
+
+@c_fn("net_opened")
+pub fn on_opened(_c: std.ffi.MutPtr<playdate.TcpConnectionData>, error: playdate.NetError, context: u32) needs { playdate.Memory } {
+    if context == 6 { playdate.Memory.set_global(OPENED, if error == playdate.NET_OK { 1 } else { 2 }) }
+}
+
+@repr(C, u32) @derive(Copy, Eq)
+pub enum Step { Ask, Wait, Http, TcpAsk, TcpWait, TcpOpen, TcpRead, Done }
+
+@repr(C)
+pub struct Game {
+    pub step: Step
+    pub http: playdate.HttpConnection
+    pub tcp: playdate.TcpConnection
+    pub log: playdate.File
+    pub lines: i32
+    pub frames: i32
+    pub bytes: i32
+}
+
+fn Game.say(mut g: Game, text: str) needs { playdate.Api } {
+    let _ = playdate.draw_text(text, 8, 8 + 18 * g.lines)
+    g.lines += 1
+    let _ = playdate.Files.write(g.log, "$text\n")
+    let _ = playdate.Files.flush(g.log)
+    playdate.System.log(text)
+}
+
+fn Game.go(mut g: Game, step: Step) { g.step = step; g.frames = 0; g.bytes = 0 }
+
+@export("pd_game_size")
+pub fn size() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+@export("pd_game_start")
+pub fn start(mut g: Game) needs { playdate.Api, Callbacks } {
+    playdate.Graphics.clear(playdate.WHITE)
+    g.log = playdate.Files.open("results.txt", playdate.WRITE)
+    playdate.Network.set_enabled(true, .Some(Callbacks.wifi()))
+    g.step = .Ask
+}
+
+@export("pd_game_update")
+pub fn update(mut g: Game) -> bool needs { playdate.Api, Callbacks } {
+    g.frames += 1
+    if g.step != .Done && g.step != .Wait && g.step != .TcpWait && g.frames > 900 {
+        g.say("timed out")
+        g.finish()
+    }
+    match g.step {
+        .Ask => {
+            let reply = playdate.Http.request_access(HOST, 80, false, "to test Blood's bindings", .Some(Callbacks.access()), 5)
+            if reply == .Allow { playdate.Memory.set_global(ALLOWED, 1) }
+            if reply == .Deny { playdate.Memory.set_global(ALLOWED, 2) }
+            g.go(.Wait)
+        }
+        .Wait => if playdate.Memory.global(ALLOWED) == 1 {
+            g.say("http allowed")
+            g.http = playdate.Http.new(HOST, 80, false)
+            playdate.Http.set_userdata(g.http, 4000000000)
+            playdate.Http.set_header_received_callback(g.http, .Some(Callbacks.header()))
+            playdate.Http.set_headers_read_callback(g.http, .Some(Callbacks.headers_read()))
+            playdate.Http.set_request_complete_callback(g.http, .Some(Callbacks.complete()))
+            let e = playdate.Http.get(g.http, "/", "X-Blood: yes\r\n")
+            g.say("http get: ${e.code}")
+            g.go(.Http)
+        } else if playdate.Memory.global(ALLOWED) == 2 {
+            g.say("http denied")
+            g.finish()
+        }
+        .Http => g.read_http()
+        .TcpAsk => {
+            playdate.Memory.set_global(ALLOWED, 0)
+            let reply = playdate.Tcp.request_access(HOST, 80, false, "to test Blood's bindings", .Some(Callbacks.access()), 5)
+            if reply == .Allow { playdate.Memory.set_global(ALLOWED, 1) }
+            if reply == .Deny { playdate.Memory.set_global(ALLOWED, 2) }
+            g.go(.TcpWait)
+        }
+        .TcpWait => if playdate.Memory.global(ALLOWED) == 1 {
+            g.tcp = playdate.Tcp.new(HOST, 80, false)
+            let e = playdate.Tcp.open(g.tcp, .Some(Callbacks.opened()), 6)
+            g.say("tcp open: ${e.code}")
+            g.go(.TcpOpen)
+        } else if playdate.Memory.global(ALLOWED) == 2 {
+            g.say("tcp denied")
+            g.finish()
+        }
+        .TcpOpen => if playdate.Memory.global(OPENED) == 1 {
+            let n = playdate.Tcp.write(g.tcp, "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")
+            g.say("tcp opened, wrote $n")
+            g.go(.TcpRead)
+        } else if playdate.Memory.global(OPENED) == 2 {
+            g.say("tcp failed to open")
+            g.finish()
+        }
+        .TcpRead => g.read_tcp()
+        .Done => {}
+    }
+    true
+}
+
+fn Game.read_http(mut g: Game) needs { playdate.Api } {
+    let buffer: [u8; 256] = [0; 256]
+    while playdate.Http.bytes_available(g.http) > 0 {
+        let n = playdate.Http.read(g.http, mut buffer)
+        if n <= 0 { break }
+        g.bytes += n
+    }
+    if playdate.Memory.global(COMPLETE) == 0 || g.bytes == 0 { return }
+    let status = playdate.Http.response_status(g.http)
+    let headers = playdate.Memory.global(HEADERS)
+    let ok = status == 200 && g.bytes > 100 && headers > 2 && playdate.Memory.global(HEADERS_READ) == 4000000000
+    g.say("http status $status, ${g.bytes} bytes, $headers headers, wifi ${playdate.Memory.global(WIFI)}")
+    g.say(if ok { "http ok" } else { "http FAIL" })
+    playdate.Http.close(g.http)
+    playdate.Http.release(g.http)
+    g.go(.TcpAsk)
+}
+
+fn Game.read_tcp(mut g: Game) needs { playdate.Api } {
+    if playdate.Tcp.bytes_available(g.tcp) == 0 { return }
+    let buffer: [u8; 12] = [0; 12]
+    let n = playdate.Tcp.read(g.tcp, mut buffer)
+    let status = std.bytes.to_str(buffer) ?? "?"
+    g.say("tcp read $n: $status")
+    g.say(if status.starts_with("HTTP/1.") && status.ends_with(" 200") { "tcp ok" } else { "tcp FAIL" })
+    let _ = playdate.Tcp.close(g.tcp)
+    playdate.Tcp.release(g.tcp)
+    g.finish()
+}
+
+fn Game.finish(mut g: Game) needs { playdate.Api } {
+    g.say("done")
+    g.go(.Done)
+    let _ = playdate.Files.mkdir("done")
+}
+
+/// Never runs. A device build keeps only what `main` reaches, so this reaches every export.
+pub fn main() -> u8 {
+    provide { playdate.Api, Callbacks } {
+        let g = Game {
+            step: .Ask, http: playdate.HttpConnection.none(), tcp: playdate.TcpConnection.none()
+            log: playdate.File.none(), lines: 0, frames: 0, bytes: 0
+        }
+        start(mut g)
+        if update(mut g) && size() > 0 { 0 } else { 1 }
+    }
+}
