@@ -46,7 +46,7 @@ blood pkg fetch    # downloads the library into .blood/pkgs
 "$(blood pkg info playdate | sed -n 's/^ *cached: *//p')/build.sh"
 ```
 
-`new.sh` doesn't set this up, and has to be run from a clone. To convert a game it made, change `deps`, then delete the `playdate` folder and take it out of `workspace.blood`.
+`new.sh` doesn't set this up. To convert a game it made, change `deps`, then delete the `playdate` folder and take it out of `workspace.blood`.
 
 ## What a game looks like
 

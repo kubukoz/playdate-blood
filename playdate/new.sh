@@ -15,9 +15,13 @@ root=$(cd "$1" && pwd)
 mkdir "$root/playdate"
 for f in package.blood build.sh new.sh src c tools template; do cp -R "$lib/$f" "$root/playdate/"; done
 cp -R "$lib/template" "$root/$name"
-for f in package.blood Source/pdxinfo src/main.blood; do
-	sed "s/@name@/$name/g; s/@title@/$title/g" "$lib/template/$f" >"$root/$name/$f"
+# Files that Blood fetched are read-only.
+chmod -R u+w "$root"
+# The template's Blood files end in .in, or Blood would load them as they are.
+for f in package.blood.in src/main.blood.in Source/pdxinfo; do
+	sed "s/@name@/$name/g; s/@title@/$title/g" "$lib/template/$f" >"$root/$name/${f%.in}"
 done
+rm "$root/$name/package.blood.in" "$root/$name/src/main.blood.in"
 printf 'Workspace { members: ["%s", "playdate"] }\n' "$name" >"$root/workspace.blood"
 printf '.blood/\nbuild/\n*.pdx/\n' >"$root/.gitignore"
 echo "made $1; to build it: cd $1/$name && ../playdate/build.sh"
