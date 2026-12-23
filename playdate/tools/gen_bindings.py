@@ -145,6 +145,16 @@ CODES = {
     "FileOptions": ("FileMode", "u32", "kFileRead=READ kFileReadData=READ_DATA kFileWrite=WRITE kFileAppend=APPEND"),
     "PDNetErr": ("NetError", "i32", "NET_OK=NET_OK NET_NO_DEVICE=NET_NO_DEVICE NET_BUSY=NET_BUSY NET_WRITE_ERROR=NET_WRITE_ERROR NET_WRITE_BUSY=NET_WRITE_BUSY NET_WRITE_TIMEOUT=NET_WRITE_TIMEOUT NET_READ_ERROR=NET_READ_ERROR NET_READ_BUSY=NET_READ_BUSY NET_READ_TIMEOUT=NET_READ_TIMEOUT NET_READ_OVERFLOW=NET_READ_OVERFLOW NET_FRAME_ERROR=NET_FRAME_ERROR NET_BAD_RESPONSE=NET_BAD_RESPONSE NET_ERROR_RESPONSE=NET_ERROR_RESPONSE NET_RESET_TIMEOUT=NET_RESET_TIMEOUT NET_BUFFER_TOO_SMALL=NET_BUFFER_TOO_SMALL NET_UNEXPECTED_RESPONSE=NET_UNEXPECTED_RESPONSE NET_NOT_CONNECTED_TO_AP=NET_NOT_CONNECTED_TO_AP NET_NOT_IMPLEMENTED=NET_NOT_IMPLEMENTED NET_CONNECTION_CLOSED=NET_CONNECTION_CLOSED"),
 }
+# What the tests found out, for functions whose own docs don't say.
+ONE_REQUEST = "Make a new connection for each request: a second one on the same connection crashes\n    /// Playdate OS 3.1.2, plain C or not."
+NOTES = {
+    "playdate_http.get": ONE_REQUEST,
+    "playdate_http.post": ONE_REQUEST,
+    "playdate_http.query": ONE_REQUEST,
+    "playdate_tcp.write": "Careful: on Playdate OS 3.1.2, frequent writes can stop anything more from arriving, with no\n"
+        "    /// error and the connection still open. Writing only in a frame that just received something\n"
+        "    /// makes it rarer, not impossible. See the README.",
+}
 CODE_DOCS = {
     "Buttons": "A set of buttons.",
     "Peripherals": "A set of sensors.",
@@ -200,7 +210,8 @@ CALLBACKS = {
     "AudioSourceFunction": f"fn({CTX}, {M % 'i16'}, {M % 'i16'}, i32) -> i32",
     "RecordCallback": f"fn({CTX}, {M % 'i16'}, i32) -> i32",
     "HTTPConnectionCallback": f"fn({data('HttpConnection')}) -> ()",
-    "HTTPHeaderCallback": f"fn({data('HttpConnection')}, std.ffi.CStr, std.ffi.CStr) -> ()",
+    # Blood traps on a NULL where the type doesn't allow one, and on a reused connection the SDK passes some.
+    "HTTPHeaderCallback": f"fn({data('HttpConnection')}, Option<std.ffi.CStr>, Option<std.ffi.CStr>) -> ()",
     "TCPConnectionCallback": f"fn({data('TcpConnection')}, NetError) -> ()",
     "TCPOpenCallback": f"fn({data('TcpConnection')}, NetError, {CTX}) -> ()",
     "lua_CFunction": f"fn({M % 'LuaState'}) -> i32",
@@ -632,7 +643,7 @@ def generate(table, name, ret, params):
     if value is None: body = pre + [call + ";"] + post
     elif post: body = pre + [f"{c_return(blood)} result = {value};"] + post + ["return result;"]
     else: body = pre + [f"return {value};"]
-    return Op(service, op_name(table, name), out, blood, [f"`playdate->{path}->{name}`"], body)
+    return Op(service, op_name(table, name), out, blood, [f"`playdate->{path}->{name}`"] + ([NOTES[f"{table}.{name}"]] if f"{table}.{name}" in NOTES else []), body)
 
 def base_c(base): return {"accessReply": "enum accessReply", "MicSource": "enum MicSource", "LuaType": "enum LuaType",
                           "PDDateTime": "struct PDDateTime"}.get(base, base)

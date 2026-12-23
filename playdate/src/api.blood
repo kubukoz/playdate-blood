@@ -1340,10 +1340,16 @@ pub extern service Http {
     /// `playdate->network->http->getUserdata`
     fn userdata(connection: HttpConnection) -> u32 = "pdb_http_userdata"
     /// `playdate->network->http->get`
+    /// Make a new connection for each request: a second one on the same connection crashes
+    /// Playdate OS 3.1.2, plain C or not.
     fn get(conn: HttpConnection, path: [u8], headers: [u8]) -> NetError = "pdb_http_get"
     /// `playdate->network->http->post`
+    /// Make a new connection for each request: a second one on the same connection crashes
+    /// Playdate OS 3.1.2, plain C or not.
     fn post(conn: HttpConnection, path: [u8], headers: [u8], body: [u8]) -> NetError = "pdb_http_post"
     /// `playdate->network->http->query`
+    /// Make a new connection for each request: a second one on the same connection crashes
+    /// Playdate OS 3.1.2, plain C or not.
     fn query(conn: HttpConnection, method: [u8], path: [u8], headers: [u8], body: [u8]) -> NetError = "pdb_http_query"
     /// `playdate->network->http->getError`
     fn error(connection: HttpConnection) -> NetError = "pdb_http_error"
@@ -1362,7 +1368,7 @@ pub extern service Http {
     /// `playdate->network->http->close`
     fn close(connection: HttpConnection) = "pdb_http_close"
     /// `playdate->network->http->setHeaderReceivedCallback`
-    fn set_header_received_callback(connection: HttpConnection, headercb: Option<std.ffi.CFn<fn(std.ffi.MutPtr<HttpConnectionData>, std.ffi.CStr, std.ffi.CStr) -> ()>>) = "pdb_http_set_header_received_callback"
+    fn set_header_received_callback(connection: HttpConnection, headercb: Option<std.ffi.CFn<fn(std.ffi.MutPtr<HttpConnectionData>, Option<std.ffi.CStr>, Option<std.ffi.CStr>) -> ()>>) = "pdb_http_set_header_received_callback"
     /// `playdate->network->http->setHeadersReadCallback`
     fn set_headers_read_callback(connection: HttpConnection, callback: Option<std.ffi.CFn<fn(std.ffi.MutPtr<HttpConnectionData>) -> ()>>) = "pdb_http_set_headers_read_callback"
     /// `playdate->network->http->setResponseCallback`
@@ -1406,6 +1412,9 @@ pub extern service Tcp {
     /// `playdate->network->tcp->read`
     fn read(conn: TcpConnection, mut buffer: [u8]) -> i32 = "pdb_tcp_read"
     /// `playdate->network->tcp->write`
+    /// Careful: on Playdate OS 3.1.2, frequent writes can stop anything more from arriving, with no
+    /// error and the connection still open. Writing only in a frame that just received something
+    /// makes it rarer, not impossible. See the README.
     fn write(conn: TcpConnection, buffer: [u8]) -> i32 = "pdb_tcp_write"
 }
 

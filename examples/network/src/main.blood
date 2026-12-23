@@ -1,8 +1,9 @@
-/// Fetches a page over HTTP, then again over a bare TCP connection. The Playdate asks the player
-/// for permission first. Progress goes on the screen and to `results.txt` in the data folder.
+/// Tests HTTP and TCP against `server.py`, which `test.sh network` starts, and HTTPS against
+/// example.com. The Playdate asks the player for permission first. Results go on the screen and to
+/// `results.txt` in the data folder.
 namespace network
 
-const HOST: str = "example.com"
+const HELLO: str = "GET /hello [yes] [] []"
 
 // The callbacks' notes for `update`, in `Memory`'s globals.
 const ALLOWED: u32 = 0
@@ -11,14 +12,24 @@ const HEADERS_READ: u32 = 2
 const COMPLETE: u32 = 3
 const OPENED: u32 = 4
 const WIFI: u32 = 5
+const RESPONSES: u32 = 6
+const CLOSED: u32 = 7
+const TCP_CLOSED: u32 = 8
+const NULLS: u32 = 9 // Header names that were NULL, plus 100 for each such value. Kept to the end.
+
+const HTTP_CONTEXT: u32 = 4000000000
+const TCP_CONTEXT: u32 = 4000000001
 
 extern service Callbacks {
     @c_symbol("net_access") fn access() -> std.ffi.CFn<fn(bool, u32) -> ()>
     @c_symbol("net_wifi") fn wifi() -> std.ffi.CFn<fn(playdate.NetError) -> ()>
-    @c_symbol("net_header") fn header() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.HttpConnectionData>, std.ffi.CStr, std.ffi.CStr) -> ()>
+    @c_symbol("net_header") fn header() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.HttpConnectionData>, Option<std.ffi.CStr>, Option<std.ffi.CStr>) -> ()>
     @c_symbol("net_headers_read") fn headers_read() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.HttpConnectionData>) -> ()>
+    @c_symbol("net_response") fn response() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.HttpConnectionData>) -> ()>
     @c_symbol("net_complete") fn complete() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.HttpConnectionData>) -> ()>
+    @c_symbol("net_closed") fn closed() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.HttpConnectionData>) -> ()>
     @c_symbol("net_opened") fn opened() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.TcpConnectionData>, playdate.NetError, u32) -> ()>
+    @c_symbol("net_tcp_closed") fn tcp_closed() -> std.ffi.CFn<fn(std.ffi.MutPtr<playdate.TcpConnectionData>, playdate.NetError) -> ()>
 }
 
 /// 1 for yes, 2 for no.
@@ -33,8 +44,10 @@ pub fn on_wifi(error: playdate.NetError) needs { playdate.Memory } {
 }
 
 @c_fn("net_header")
-pub fn on_header(_c: std.ffi.MutPtr<playdate.HttpConnectionData>, key: std.ffi.CStr, value: std.ffi.CStr) needs { playdate.Memory } {
-    if key.len() > 0 && value.len() > 0 { playdate.Memory.set_global(HEADERS, playdate.Memory.global(HEADERS) + 1) }
+pub fn on_header(_c: std.ffi.MutPtr<playdate.HttpConnectionData>, key: Option<std.ffi.CStr>, value: Option<std.ffi.CStr>) needs { playdate.Memory } {
+    let .Some(k) = key else { playdate.Memory.set_global(NULLS, playdate.Memory.global(NULLS) + 1); return }
+    let .Some(v) = value else { playdate.Memory.set_global(NULLS, playdate.Memory.global(NULLS) + 100); return }
+    if k.len() > 0 && v.len() > 0 { playdate.Memory.set_global(HEADERS, playdate.Memory.global(HEADERS) + 1) }
 }
 
 /// Notes the connection's userdata, to show that the pointer is the right one.
@@ -43,9 +56,19 @@ pub fn on_headers_read(c: std.ffi.MutPtr<playdate.HttpConnectionData>) needs { p
     playdate.Memory.set_global(HEADERS_READ, playdate.Http.userdata(playdate.HttpConnection.from_ptr(c)).to_u64())
 }
 
+@c_fn("net_response")
+pub fn on_response(_c: std.ffi.MutPtr<playdate.HttpConnectionData>) needs { playdate.Memory } {
+    playdate.Memory.set_global(RESPONSES, playdate.Memory.global(RESPONSES) + 1)
+}
+
 @c_fn("net_complete")
 pub fn on_complete(_c: std.ffi.MutPtr<playdate.HttpConnectionData>) needs { playdate.Memory } {
     playdate.Memory.set_global(COMPLETE, 1)
+}
+
+@c_fn("net_closed")
+pub fn on_closed(_c: std.ffi.MutPtr<playdate.HttpConnectionData>) needs { playdate.Memory } {
+    playdate.Memory.set_global(CLOSED, 1)
 }
 
 @c_fn("net_opened")
@@ -53,8 +76,13 @@ pub fn on_opened(_c: std.ffi.MutPtr<playdate.TcpConnectionData>, error: playdate
     if context == 6 { playdate.Memory.set_global(OPENED, if error == playdate.NET_OK { 1 } else { 2 }) }
 }
 
+@c_fn("net_tcp_closed")
+pub fn on_tcp_closed(c: std.ffi.MutPtr<playdate.TcpConnectionData>, _error: playdate.NetError) needs { playdate.Memory, playdate.Tcp } {
+    playdate.Memory.set_global(TCP_CLOSED, playdate.Tcp.userdata(playdate.TcpConnection.from_ptr(c)).to_u64())
+}
+
 @repr(C, u32) @derive(Copy, Eq)
-pub enum Step { Ask, Wait, Http, TcpAsk, TcpWait, TcpOpen, TcpRead, Done }
+pub enum Step { Ask, Wait, Get, Post, Query, Range, Close, Closed, Unsized, Https, TcpOpen, TcpEcho, TcpBye, TcpRefused, Tell, Done }
 
 @repr(C)
 pub struct Game {
@@ -62,20 +90,46 @@ pub struct Game {
     pub http: playdate.HttpConnection
     pub tcp: playdate.TcpConnection
     pub log: playdate.File
-    pub lines: i32
+    pub passed: i32
+    pub failed: i32
     pub frames: i32
     pub bytes: i32
+    pub body: [u8; 128]
+    pub server: [u8; 64]
+    pub server_len: u32
 }
 
 fn Game.say(mut g: Game, text: str) needs { playdate.Api } {
-    let _ = playdate.draw_text(text, 8, 8 + 18 * g.lines)
-    g.lines += 1
+    let _ = playdate.draw_text(text, 8, 8 + 18 * (g.passed + g.failed))
     let _ = playdate.Files.write(g.log, "$text\n")
     let _ = playdate.Files.flush(g.log)
     playdate.System.log(text)
 }
 
-fn Game.go(mut g: Game, step: Step) { g.step = step; g.frames = 0; g.bytes = 0 }
+fn Game.check(mut g: Game, name: str, ok: bool) needs { playdate.Api } {
+    g.say(if ok { "ok   $name" } else { "FAIL $name" })
+    if ok { g.passed += 1 } else { g.failed += 1 }
+}
+
+/// Moves on, and forgets the last step's body and notes.
+fn Game.go(mut g: Game, step: Step) needs { playdate.Memory } {
+    g.step = step
+    g.frames = 0
+    g.bytes = 0
+    for i in HEADERS..=TCP_CLOSED { if i != WIFI { playdate.Memory.set_global(i, 0) } }
+}
+
+fn Game.step_number(g: Game) -> i32 {
+    match g.step { .Get => 1, .Post => 2, .Query => 3, .Range => 4, .Close => 5, .Https => 6, .TcpOpen => 7, .TcpEcho => 8, .TcpBye => 9, .TcpRefused => 10, _ => 0 }
+}
+
+/// The word at `index` of the file that `server.py` wrote: the address, the HTTP port or the TCP port.
+fn Game.word(g: Game, index: u64) -> str {
+    let words = (std.bytes.to_str(g.server[0..g.server_len.to_u64()]) ?? "").split(" ")
+    words.get_cloned(index) ?? ""
+}
+
+fn Game.port(g: Game, index: u64) -> i32 { (try { std.num.parse_i64(g.word(index))? } catch { _ => 0 }).to_i32() }
 
 @export("pd_game_size")
 pub fn size() -> u32 { std.mem.size_of<Game>().to_u32() }
@@ -84,6 +138,7 @@ pub fn size() -> u32 { std.mem.size_of<Game>().to_u32() }
 pub fn start(mut g: Game) needs { playdate.Api, Callbacks } {
     playdate.Graphics.clear(playdate.WHITE)
     g.log = playdate.Files.open("results.txt", playdate.WRITE)
+    g.server_len = (playdate.read_file("server", mut g.server) ?? 0).to_u32()
     playdate.Network.set_enabled(true, .Some(Callbacks.wifi()))
     g.step = .Ask
 }
@@ -91,96 +146,215 @@ pub fn start(mut g: Game) needs { playdate.Api, Callbacks } {
 @export("pd_game_update")
 pub fn update(mut g: Game) -> bool needs { playdate.Api, Callbacks } {
     g.frames += 1
-    if g.step != .Done && g.step != .Wait && g.step != .TcpWait && g.frames > 900 {
-        g.say("timed out")
+    if g.step != .Done && g.step != .Wait && g.frames > 200 {
+        g.check("step ${g.step_number()} timed out: ${g.bytes} bytes, complete ${playdate.Memory.global(COMPLETE)}, closed ${playdate.Memory.global(CLOSED)}, error ${playdate.Http.error(g.http).code}", false)
         g.finish()
+        return true
     }
     match g.step {
         .Ask => {
-            let reply = playdate.Http.request_access(HOST, 80, false, "to test Blood's bindings", .Some(Callbacks.access()), 5)
+            // No server means all of them, so there's one question.
+            let reply = playdate.Http.request_access("", 0, false, "to test Blood's bindings", .Some(Callbacks.access()), 5)
             if reply == .Allow { playdate.Memory.set_global(ALLOWED, 1) }
             if reply == .Deny { playdate.Memory.set_global(ALLOWED, 2) }
             g.go(.Wait)
         }
         .Wait => if playdate.Memory.global(ALLOWED) == 1 {
-            g.say("http allowed")
-            g.http = playdate.Http.new(HOST, 80, false)
-            playdate.Http.set_userdata(g.http, 4000000000)
-            playdate.Http.set_header_received_callback(g.http, .Some(Callbacks.header()))
-            playdate.Http.set_headers_read_callback(g.http, .Some(Callbacks.headers_read()))
-            playdate.Http.set_request_complete_callback(g.http, .Some(Callbacks.complete()))
-            let e = playdate.Http.get(g.http, "/", "X-Blood: yes\r\n")
-            g.say("http get: ${e.code}")
-            g.go(.Http)
+            g.check("access", true)
+            g.connect(g.word(0), g.port(1), false)
+            g.go(.Get)
+            g.sent(playdate.Http.get(g.http, "/hello", "X-Blood: yes\r\n"))
         } else if playdate.Memory.global(ALLOWED) == 2 {
-            g.say("http denied")
+            g.check("access", false)
             g.finish()
         }
-        .Http => g.read_http()
-        .TcpAsk => {
-            playdate.Memory.set_global(ALLOWED, 0)
-            let reply = playdate.Tcp.request_access(HOST, 80, false, "to test Blood's bindings", .Some(Callbacks.access()), 5)
-            if reply == .Allow { playdate.Memory.set_global(ALLOWED, 1) }
-            if reply == .Deny { playdate.Memory.set_global(ALLOWED, 2) }
-            g.go(.TcpWait)
+        .Get => if g.received() {
+            let read: i32 = 0
+            let total: i32 = 0
+            playdate.Http.progress(g.http, mut read, mut total)
+            g.check("http get", g.answered(200, HELLO))
+            g.check("http progress $read of $total", read == HELLO.len().to_i32() && total == read)
+            g.check("http callbacks", playdate.Memory.global(HEADERS) >= 2 && playdate.Memory.global(RESPONSES) > 0
+                && playdate.Memory.global(HEADERS_READ) == HTTP_CONTEXT.to_u64())
+            g.check("http no error", playdate.Http.error(g.http) == playdate.NET_OK)
+            g.hang_up()
+            g.connect(g.word(0), g.port(1), false)
+            g.go(.Post)
+            g.sent(playdate.Http.post(g.http, "/post", "X-Blood: post\r\n", "from Blood"))
         }
-        .TcpWait => if playdate.Memory.global(ALLOWED) == 1 {
-            g.tcp = playdate.Tcp.new(HOST, 80, false)
-            let e = playdate.Tcp.open(g.tcp, .Some(Callbacks.opened()), 6)
-            g.say("tcp open: ${e.code}")
-            g.go(.TcpOpen)
-        } else if playdate.Memory.global(ALLOWED) == 2 {
-            g.say("tcp denied")
+        .Post => if g.received() {
+            g.check("http post", g.answered(201, "POST /post [post] [] [from Blood]"))
+            g.hang_up()
+            g.connect(g.word(0), g.port(1), false)
+            g.go(.Query)
+            g.sent(playdate.Http.query(g.http, "PUT", "/put", "", "again"))
+        }
+        .Query => if g.received() {
+            g.check("http query", g.answered(200, "PUT /put [] [] [again]"))
+            g.hang_up()
+            g.connect(g.word(0), g.port(1), false)
+            playdate.Http.set_byte_range(g.http, 2, 5)
+            g.go(.Range)
+            g.sent(playdate.Http.get(g.http, "/range", ""))
+        }
+        .Range => if g.received() {
+            g.check("http byte range", g.answered(206, "GET /range [] [bytes=2-5] []"))
+            g.hang_up()
+            g.connect(g.word(0), g.port(1), false)
+            g.go(.Close)
+            g.sent(playdate.Http.get(g.http, "/close", ""))
+        }
+        .Close => if g.received() {
+            g.check("http before closing", g.answered(200, "GET /close [] [] []"))
+            g.step = .Closed
+            g.frames = 0
+        }
+        .Closed => if playdate.Memory.global(CLOSED) == 1 || g.frames > 90 {
+            // In the Simulator of SDK 3.0.3 it's never called, so this only takes note.
+            g.say("note http closed callback: ${playdate.Memory.global(CLOSED)}")
+            g.hang_up()
+            g.connect(g.word(0), g.port(1), false)
+            playdate.Http.set_keep_alive(g.http, false)
+            g.go(.Unsized)
+            g.sent(playdate.Http.get(g.http, "/unsized", ""))
+        }
+        .Unsized => if g.received() {
+            g.check("http without a length", g.answered(200, "GET /unsized [] [] []"))
+            g.hang_up()
+            g.connect("example.com", 443, true)
+            playdate.Http.set_keep_alive(g.http, false) // Or without a length, it wouldn't complete.
+            g.go(.Https)
+            g.sent(playdate.Http.get(g.http, "/", ""))
+        }
+        .Https => {
+            // A Playdate doesn't call the request-complete callback for this one, which comes in
+            // chunks without a length. So half a second without more data will do.
+            let before = g.bytes
+            let complete = g.received()
+            if g.bytes > before { g.frames = 0 }
+            if complete || (g.bytes > 0 && g.frames > 15) {
+                let status = playdate.Http.response_status(g.http)
+                g.check("https status $status, ${g.bytes} bytes", status == 200 && g.bytes > 100)
+                g.say("note https complete callback: $complete")
+                g.hang_up()
+                g.dial(.TcpOpen, g.port(2))
+            }
+        }
+        .TcpOpen => if playdate.Memory.global(OPENED) != 0 {
+            g.check("tcp open", playdate.Memory.global(OPENED) == 1 && playdate.Tcp.error(g.tcp) == playdate.NET_OK)
+            let n = playdate.Tcp.write(g.tcp, [104, 105, 0, 255, 10])
+            g.check("tcp write says $n", n == 5 || n == 0)
+            g.go(.TcpEcho)
+        }
+        .TcpEcho => {
+            g.take_tcp()
+            if g.bytes >= 5 {
+                g.check("tcp echo", g.bytes == 5 && g.body[0..5] == [104, 105, 0, 255, 10])
+                g.go(.TcpBye)
+                let _ = playdate.Tcp.write(g.tcp, "bye")
+            }
+        }
+        .TcpBye => {
+            g.take_tcp()
+            if playdate.Memory.global(TCP_CLOSED) != 0 {
+                g.check("tcp closed callback, ${g.bytes} bytes", playdate.Memory.global(TCP_CLOSED) == TCP_CONTEXT.to_u64() && g.bytes == 3)
+                let _ = playdate.Tcp.close(g.tcp)
+                playdate.Tcp.release(g.tcp)
+                g.dial(.TcpRefused, 1)
+            }
+        }
+        .TcpRefused => if playdate.Memory.global(OPENED) != 0 {
+            g.check("tcp refused", playdate.Memory.global(OPENED) == 2)
+            playdate.Tcp.release(g.tcp)
             g.finish()
         }
-        .TcpOpen => if playdate.Memory.global(OPENED) == 1 {
-            let n = playdate.Tcp.write(g.tcp, "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")
-            g.say("tcp opened, wrote $n")
-            g.go(.TcpRead)
-        } else if playdate.Memory.global(OPENED) == 2 {
-            g.say("tcp failed to open")
-            g.finish()
+        .Tell => if g.received() || g.frames > 200 {
+            g.hang_up()
+            g.go(.Done)
         }
-        .TcpRead => g.read_tcp()
         .Done => {}
     }
     true
 }
 
-fn Game.read_http(mut g: Game) needs { playdate.Api } {
-    let buffer: [u8; 256] = [0; 256]
-    while playdate.Http.bytes_available(g.http) > 0 {
-        let n = playdate.Http.read(g.http, mut buffer)
-        if n <= 0 { break }
-        g.bytes += n
-    }
-    if playdate.Memory.global(COMPLETE) == 0 || g.bytes == 0 { return }
-    let status = playdate.Http.response_status(g.http)
-    let headers = playdate.Memory.global(HEADERS)
-    let ok = status == 200 && g.bytes > 100 && headers > 2 && playdate.Memory.global(HEADERS_READ) == 4000000000
-    g.say("http status $status, ${g.bytes} bytes, $headers headers, wifi ${playdate.Memory.global(WIFI)}")
-    g.say(if ok { "http ok" } else { "http FAIL" })
+/// Makes `http`, with everything set that can be.
+/// Each request gets its own: a second one on the same connection crashes Playdate OS 3.1.2.
+fn Game.connect(mut g: Game, host: str, port: i32, ssl: bool) needs { playdate.Api, Callbacks } {
+    g.http = playdate.Http.new(host, port, ssl)
+    if playdate.Http.retain(g.http) == g.http { playdate.Http.release(g.http) } else { g.check("http retain", false) }
+    playdate.Http.set_connect_timeout(g.http, 8000)
+    playdate.Http.set_read_timeout(g.http, 500)
+    playdate.Http.set_read_buffer_size(g.http, 4096)
+    playdate.Http.set_keep_alive(g.http, true)
+    playdate.Http.set_userdata(g.http, HTTP_CONTEXT)
+    playdate.Http.set_header_received_callback(g.http, .Some(Callbacks.header()))
+    playdate.Http.set_headers_read_callback(g.http, .Some(Callbacks.headers_read()))
+    playdate.Http.set_response_callback(g.http, .Some(Callbacks.response()))
+    playdate.Http.set_request_complete_callback(g.http, .Some(Callbacks.complete()))
+    playdate.Http.set_connection_closed_callback(g.http, .Some(Callbacks.closed()))
+}
+
+fn Game.hang_up(mut g: Game) needs { playdate.Api } {
     playdate.Http.close(g.http)
     playdate.Http.release(g.http)
-    g.go(.TcpAsk)
 }
 
-fn Game.read_tcp(mut g: Game) needs { playdate.Api } {
-    if playdate.Tcp.bytes_available(g.tcp) == 0 { return }
-    let buffer: [u8; 12] = [0; 12]
-    let n = playdate.Tcp.read(g.tcp, mut buffer)
-    let status = std.bytes.to_str(buffer) ?? "?"
-    g.say("tcp read $n: $status")
-    g.say(if status.starts_with("HTTP/1.") && status.ends_with(" 200") { "tcp ok" } else { "tcp FAIL" })
-    let _ = playdate.Tcp.close(g.tcp)
-    playdate.Tcp.release(g.tcp)
-    g.finish()
+fn Game.sent(mut g: Game, error: playdate.NetError) needs { playdate.Api } {
+    if error != playdate.NET_OK { g.check("request, error ${error.code}", false) }
 }
 
-fn Game.finish(mut g: Game) needs { playdate.Api } {
-    g.say("done")
-    g.go(.Done)
+/// Collects the body. Returns whether all of it is here.
+fn Game.received(mut g: Game) -> bool needs { playdate.Api } {
+    let buffer: [u8; 64] = [0; 64]
+    while playdate.Http.bytes_available(g.http) > 0 {
+        let want = std.num.min(playdate.Http.bytes_available(g.http), 64).to_u64()
+        let n = playdate.Http.read(g.http, mut buffer[0..want])
+        if n <= 0 { break }
+        for i in 0..n { if g.bytes + i < 128 { g.body[(g.bytes + i).to_u64()] = buffer[i.to_u64()] } }
+        g.bytes += n
+    }
+    playdate.Memory.global(COMPLETE) == 1 && g.bytes > 0
+}
+
+fn Game.answered(mut g: Game, status: i32, body: str) -> bool needs { playdate.Api } {
+    let got = std.bytes.to_str(g.body[0..std.num.min(g.bytes, 128).to_u64()]) ?? "?"
+    let s = playdate.Http.response_status(g.http)
+    let right = s == status && got == body
+    if !right { g.say("got $s: $got") }
+    right
+}
+
+fn Game.dial(mut g: Game, step: Step, port: i32) needs { playdate.Api, Callbacks } {
+    g.go(step)
+    g.tcp = playdate.Tcp.new(g.word(0), port, false)
+    if playdate.Tcp.retain(g.tcp) == g.tcp { playdate.Tcp.release(g.tcp) } else { g.check("tcp retain", false) }
+    playdate.Tcp.set_connect_timeout(g.tcp, 5000)
+    playdate.Tcp.set_read_timeout(g.tcp, 500)
+    playdate.Tcp.set_read_buffer_size(g.tcp, 1024)
+    playdate.Tcp.set_userdata(g.tcp, TCP_CONTEXT)
+    playdate.Tcp.set_connection_closed_callback(g.tcp, .Some(Callbacks.tcp_closed()))
+    // An error can come back here or through the callback.
+    if playdate.Tcp.open(g.tcp, .Some(Callbacks.opened()), 6) != playdate.NET_OK { playdate.Memory.set_global(OPENED, 2) }
+}
+
+fn Game.take_tcp(mut g: Game) needs { playdate.Api } {
+    while playdate.Tcp.bytes_available(g.tcp) > 0 && g.bytes < 128 {
+        let byte: [u8; 1] = [0]
+        if playdate.Tcp.read(g.tcp, mut byte) != 1 { break }
+        g.body[g.bytes.to_u64()] = byte[0]
+        g.bytes += 1
+    }
+}
+
+/// Writes the results down, then tells the server.
+fn Game.finish(mut g: Game) needs { playdate.Api, Callbacks } {
+    if playdate.Memory.global(NULLS) > 0 { g.say("note NULL headers: ${playdate.Memory.global(NULLS)}") }
+    g.say("${g.passed} passed, ${g.failed} failed")
     let _ = playdate.Files.mkdir("done")
+    if playdate.Memory.global(ALLOWED) != 1 { g.go(.Done); return }
+    g.connect(g.word(0), g.port(1), false)
+    let _ = playdate.Http.get(g.http, "/done", "")
+    g.go(.Tell)
 }
 
 /// Never runs. A device build keeps only what `main` reaches, so this reaches every export.
@@ -188,7 +362,8 @@ pub fn main() -> u8 {
     provide { playdate.Api, Callbacks } {
         let g = Game {
             step: .Ask, http: playdate.HttpConnection.none(), tcp: playdate.TcpConnection.none()
-            log: playdate.File.none(), lines: 0, frames: 0, bytes: 0
+            log: playdate.File.none(), passed: 0, failed: 0, frames: 0, bytes: 0
+            body: [0; 128], server: [0; 64], server_len: 0
         }
         start(mut g)
         if update(mut g) && size() > 0 { 0 } else { 1 }

@@ -113,19 +113,44 @@ A game with a `main.lua` in `Source` can call Blood functions registered with `p
 ```sh
 ./test.sh                   # the bindings are current, the Blood tests, the self test in the Simulator
 ./test.sh device            # the self test on a Playdate, connected over USB and unlocked
-./test.sh network           # HTTP and TCP in the Simulator; you have to click Allow
-./test.sh device network    # HTTP and TCP on a Playdate; you have to press Allow
+./test.sh network           # HTTP and TCP in the Simulator; press A when it asks for access
+./test.sh device network    # HTTP and TCP on a Playdate; press A when it asks for access
 ```
 
 Run the first two after changing the library, or updating Blood or the SDK. The device run takes about 40 seconds. It installs a test game, runs it, and removes it and its data again.
 
 [`examples/selftest`](examples/selftest) makes 152 checks and calls 438 of the 613 C functions behind the bindings. All of them pass in the Simulator and on a Playdate. `examples/selftest/coverage.py -v` lists what isn't called.
 
-The other functions compile against the SDK's headers for both targets, but haven't been run by a test. The big groups are:
+The rest compile against the SDK's headers for both targets. Apart from networking, below, these are the big groups that no test runs:
 
-- **HTTP and TCP**: [`examples/network`](examples/network) is written, but hasn't had a successful run yet.
 - **Scoreboards, video, the microphone, and playing music files**: no tests.
 - **Lua**: tried by hand in the Simulator only.
+
+### Networking
+
+[`examples/network`](examples/network) tests HTTP and TCP against a small server that `test.sh` runs on your computer, and HTTPS against example.com. It brings the count to 479 of 613. All 16 checks pass in the Simulator, and passed in 7 of the last 8 runs on a Playdate. The other run stopped after its first request, with no crash logged, and we don't know why. There are also two problems in Playdate OS 3.1.2 to work around. Both also happen in a plain C game without Blood or this library.
+
+**Make a new HTTP connection for every request.** Every run that reused a connection crashed the console, nearly always on the second request, whatever the settings. With a new connection for each, nothing crashed. The docs say that a connection can be reused, and in the Simulator it mostly works, though requests sometimes get lost there.
+
+**TCP can stop receiving.** The connection stays open, writes succeed and `Tcp.error` is 0, but nothing more arrives. Writing often seems to set it off. In 12-second runs of the C game, with a server sending 11 small messages a second:
+
+| The game writes | Runs that stalled |
+| --- | --- |
+| Never | 0 of 1 |
+| Only in a frame that just received something | 1 of 3 |
+| Twice a second | 1 of 1 |
+| 17 times a second | 3 of 3 |
+
+What the game sent still reached the server, but the console stopped acknowledging what the server sent. Pausing the writes for 10 seconds didn't bring it back. The cause isn't known. So write rarely, preferably right after receiving, and have the server send something regularly, so that the game can notice silence and reconnect.
+
+Smaller things:
+
+- The HTTP connection-closed callback was never called, in the Simulator or on a Playdate. The TCP one works on both.
+- On a Playdate, the request-complete callback didn't come for a response sent in chunks without a length. Stop when no more data comes for a while.
+- The header callback's name and value are `Option`s, because the SDK can pass NULL on a reused connection.
+- `Tcp.write` returns the number of bytes on a Playdate, but 0 in the Simulator.
+
+### SDK surprises
 
 The tests found some surprises in SDK 3.0.3 itself:
 

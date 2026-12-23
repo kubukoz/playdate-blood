@@ -33,7 +33,7 @@ static int run(entry what, uint32_t event, uint32_t arg) {
 // tools/retarget.awk removes the WebAssembly allocator from Blood's runtime and points its trap
 // here. The error screen only appears once control returns to the system, so a trap jumps back
 // out to `enter` when it can.
-extern struct { int32_t kind, expr; const void* where; int32_t fn; } __blood_last_trap;
+extern struct { int32_t kind, expr; const void* fn; int32_t name_len; } __blood_last_trap;
 static jmp_buf recover;
 static uintptr_t recover_frame;
 static bool dead;
@@ -42,13 +42,19 @@ static void report(void) {
 	static const char* const names[] = {
 		"unknown", "integer overflow", "division by zero", "shift out of bounds", "bounds check",
 		"requires violation", "ensures violation", "arena out of memory", "step budget exceeded",
-		"assertion failed", "utf8 boundary", "heap budget exceeded",
+		"assertion failed, or C passed NULL", "utf8 boundary", "heap budget exceeded",
+		"callback off thread", "host memory limit", "host depth limit", "buffer copy budget exceeded",
+		"host step limit", "empty read", "use after free", "double free", "change under view", "deadlock",
 	};
 	int kind = (int)__blood_last_trap.kind;
 	dead = true;
-	pd->system->error("Blood trap: %s (fn %x, expr %d)",
-		names[kind > 0 && kind < (int)(sizeof names / sizeof *names) ? kind : 0],
-		(unsigned)__blood_last_trap.fn, (int)__blood_last_trap.expr);
+	const char* name = names[kind > 0 && kind < (int)(sizeof names / sizeof *names) ? kind : 0];
+	// With a length, `fn` is the function's name. Without, it's the number that Blood's IR, in
+	// build/wasm-ir, passes to `__blood_trap_..._id` there.
+	if (__blood_last_trap.name_len > 0)
+		pd->system->error("Blood trap: %s (in %s, expr %d)", name, (const char*)__blood_last_trap.fn, (int)__blood_last_trap.expr);
+	else
+		pd->system->error("Blood trap: %s (fn %u, expr %d)", name, (unsigned)(uintptr_t)__blood_last_trap.fn, (int)__blood_last_trap.expr);
 }
 
 __attribute__((noreturn)) void pdb_trap(void) {
