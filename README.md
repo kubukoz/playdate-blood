@@ -22,9 +22,10 @@ playdate-blood/playdate/new.sh my-game "My Game"
 cd my-game/my_game
 ../playdate/build.sh          # or `build.sh sim`, or `build.sh device`
 open MyGame.pdx               # in Playdate Simulator
+../playdate/install.sh        # on a Playdate, connected over USB and unlocked
 ```
 
-`new.sh` makes a workspace holding your game and its own copy of the library, so nothing changes under you. To install a game on the console, choose **Device → Upload Game to Device** in the Simulator. The scripts find the SDK through `PLAYDATE_SDK_PATH` or `~/.Playdate/config`.
+`new.sh` makes a workspace holding your game and its own copy of the library, so nothing changes under you. `install.sh run` starts the game on the console too; **Device → Upload Game to Device** in the Simulator also installs it. The scripts find the SDK through `PLAYDATE_SDK_PATH` or `~/.Playdate/config`.
 
 ### Or use Git
 

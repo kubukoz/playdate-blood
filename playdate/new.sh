@@ -13,7 +13,7 @@ title=$(printf '%s' "${2:-$(basename "$1")}" | sed 's/[&/\\]/\\&/g')
 mkdir -p "$1"
 root=$(cd "$1" && pwd)
 mkdir "$root/playdate"
-for f in package.blood build.sh new.sh src c tools template; do cp -R "$lib/$f" "$root/playdate/"; done
+for f in package.blood build.sh install.sh new.sh src c tools template; do cp -R "$lib/$f" "$root/playdate/"; done
 cp -R "$lib/template" "$root/$name"
 # Files that Blood fetched are read-only.
 chmod -R u+w "$root"
