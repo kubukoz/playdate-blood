@@ -189,7 +189,7 @@ A game with a `main.lua` in `Source` can call Blood functions registered with `p
 
 Run the first two after changing the library, or updating Blood or the SDK. The device run takes about 40 seconds. It installs a test game, runs it, and removes it and its data again.
 
-[`examples/selftest`](examples/selftest) makes 155 checks and calls 438 of the 613 C functions behind the bindings. All of them pass in the Simulator and on a Playdate. `examples/selftest/coverage.py -v` lists what isn't called.
+[`examples/selftest`](examples/selftest) makes 156 checks and calls 438 of the 613 C functions behind the bindings. All of them pass in the Simulator and on a Playdate. `examples/selftest/coverage.py -v` lists what isn't called.
 
 The rest compile against the SDK's headers for both targets. Apart from networking, below, these are the big groups that no test runs:
 

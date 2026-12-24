@@ -218,7 +218,13 @@ int32_t pdb_graphics_text_height_for_max_width(uint64_t font, const uint8_t* tex
 }
 
 void pdb_graphics_fill_polygon(const int32_t* points, size_t points_len, uint32_t color, uint32_t rule) {
-	pd->graphics->fillPolygon((int)(points_len / 2), (int*)points, pdb_color(color), (LCDPolygonFillRule)rule);
+	// The SDK takes points on a straight line out of the array it's given, so it gets a copy.
+	int small[64];
+	int* copy = small;
+	if (points_len > sizeof small / sizeof *small && (copy = allocate(points_len * sizeof *copy)) == NULL) return;
+	if (points_len > 0) memcpy(copy, points, points_len * sizeof *copy);
+	pd->graphics->fillPolygon((int)(points_len / 2), copy, pdb_color(color), (LCDPolygonFillRule)rule);
+	if (copy != small) release(copy);
 }
 
 typedef struct { int width, height, row_bytes; uint8_t *mask, *data; } pixels;
