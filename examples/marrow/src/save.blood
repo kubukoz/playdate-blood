@@ -1,0 +1,104 @@
+namespace marrow
+
+/// A run in a file: this, then a byte or two for everything that matters.
+const VERSION: u8 = 1
+pub const SAVE_SIZE: u64 = 451
+
+priv struct Writer { bytes: [u8; 451], length: u64 }
+
+priv fn Writer.byte(mut o: Writer, n: i32) {
+    o.bytes[o.length] = n.to_u8()
+    o.length += 1
+}
+
+/// Up to 65,535; a longer run stops counting there.
+priv fn Writer.pair(mut o: Writer, n: i32) {
+    let m = std.num.min(n, 65535)
+    o.byte(m % 256)
+    o.byte(m / 256)
+}
+
+priv fn Writer.flag(mut o: Writer, b: bool) { o.byte(if b { 1 } else { 0 }) }
+
+/// Only for a run that goes on.
+pub fn encode(w: World, spent: i32) -> [u8; 451] {
+    let o = Writer { bytes: [0; 451], length: 0 }
+    o.byte(VERSION.to_i32())
+    // What matters is how much is left, so neither number has to fit.
+    o.pair(START_TURNS + w.found - spent)
+    o.byte(w.floor)
+    o.pair(w.turn)
+    o.byte(w.x)
+    o.byte(w.y)
+    o.byte(w.health)
+    for shift in [0u32, 8, 16, 24] { o.byte((w.random >> shift & 255).to_i32()) }
+    for f in w.foes {
+        o.byte(match f.kind { .Bacterium => 0, .Virus => 1, .Osteoclast => 2 })
+        o.byte(f.x)
+        o.byte(f.y)
+        o.byte(f.health)
+        o.flag(f.awake)
+        o.flag(f.ready)
+    }
+    for d in w.drops {
+        o.byte(d.x)
+        o.byte(d.y)
+        o.flag(d.heals)
+        o.flag(d.there)
+    }
+    for t in w.tiles { o.byte(match t { .Bone => 0, .Hollow => 1, .Exit => 2 }) }
+    o.bytes
+}
+
+/// Not a save, or one from another version.
+pub struct BadSave {}
+
+priv struct Reader { bytes: [u8; 451], at: u64 }
+
+/// A byte that can't be more than `most`.
+priv fn Reader.byte(mut r: Reader, most: i32) -> i32 fails { BadSave } {
+    let n = r.bytes[r.at].to_i32()
+    r.at += 1
+    if n > most { fail BadSave {} }
+    n
+}
+
+priv fn Reader.pair(mut r: Reader) -> i32 fails { BadSave } { r.byte(255)? + r.byte(255)? * 256 }
+
+priv fn Reader.flag(mut r: Reader) -> bool fails { BadSave } { r.byte(1)? == 1 }
+
+/// Reads what `encode` wrote. `found` has what was left to spend, so `spent` starts from 0.
+/// Whatever is in the file, the result is safe to play.
+pub fn decode(bytes: [u8; 451]) -> World fails { BadSave } {
+    let r = Reader { bytes, at: 0 }
+    if r.byte(255)? != VERSION.to_i32() { fail BadSave {} }
+    let w = World.new(1)
+    w.found = r.pair()? - START_TURNS
+    w.floor = r.byte(FLOORS)?
+    w.turn = r.pair()?
+    w.x = r.byte(WIDE - 2)?
+    w.y = r.byte(HIGH - 2)?
+    w.health = r.byte(MAX_HEALTH)?
+    w.random = 0
+    for shift in [0u32, 8, 16, 24] { w.random |= r.byte(255)?.to_u32() << shift }
+    for i in 0..FOES {
+        let kind = match r.byte(2)? { 0 => Kind.Bacterium, 1 => Kind.Virus, _ => Kind.Osteoclast }
+        let x = r.byte(WIDE - 2)?
+        let y = r.byte(HIGH - 2)?
+        let health = r.byte(2)?
+        if health > 0 && !inside(x, y) { fail BadSave {} }
+        w.foes[i] = Foe { kind, x, y, health, awake: r.flag()?, ready: r.flag()?, hit: false }
+    }
+    for i in 0..DROPS {
+        w.drops[i] = Drop { x: r.byte(WIDE - 2)?, y: r.byte(HIGH - 2)?, heals: r.flag()?, there: r.flag()? }
+    }
+    for y in 0..HIGH {
+        for x in 0..WIDE {
+            let tile = match r.byte(2)? { 0 => Tile.Bone, 1 => Tile.Hollow, _ => Tile.Exit }
+            if tile != Tile.Bone && !inside(x, y) { fail BadSave {} }
+            w.tiles[at(x, y)] = tile
+        }
+    }
+    if w.floor == 0 || w.health == 0 || w.random == 0 || w.tiles[at(w.x, w.y)] != Tile.Hollow { fail BadSave {} }
+    w
+}

@@ -1,0 +1,386 @@
+namespace marrow
+
+/// The bone is a grid, and nothing happens in it until the player takes a turn.
+pub const WIDE: i32 = 25
+pub const HIGH: i32 = 14
+/// The way out of this floor is the end.
+pub const FLOORS: i32 = 8
+pub const MAX_HEALTH: i32 = 5
+pub const FOES: u64 = 12
+pub const DROPS: u64 = 4
+
+/// Cells of a floor that are hollow at first.
+const HOLLOW: i32 = 130
+/// How near a foe has to be to wake up, in steps.
+const HEARING: u16 = 6
+/// No foe starts nearer than this.
+const DISTANCE: u16 = 8
+/// How many turns a drop of marrow takes back.
+pub const DROP_TURNS: i32 = 3
+/// In a field of distances, what can't be reached.
+pub const FAR: u16 = 9999
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Tile { Bone, Hollow, Exit }
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Mode { Playing, Dead, Won }
+
+@derive(Copy, Eq)
+pub enum Action { Up, Right, Down, Left, Wait }
+
+pub const ACTIONS: [Action; 5] = [Action.Up, Action.Right, Action.Down, Action.Left, Action.Wait]
+
+/// A bacterium comes straight for you. A virus wanders half of the time. An osteoclast moves every
+/// second turn, takes two hits and gives two, and eats its way through bone.
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Kind { Bacterium, Virus, Osteoclast }
+
+@repr(C) @derive(Copy, Eq)
+pub struct Foe {
+    pub kind: Kind
+    pub x: i32
+    pub y: i32
+    /// 0 when it's gone, or was never there.
+    pub health: i32
+    pub awake: bool
+    /// Whether an osteoclast moves in the coming turn.
+    pub ready: bool
+    /// Whether it hit the player in the last turn.
+    pub hit: bool
+}
+
+/// A red cell heals. Marrow lets you take back more turns.
+@repr(C) @derive(Copy, Eq)
+pub struct Drop { pub x: i32, pub y: i32, pub heals: bool, pub there: bool }
+
+/// What happened in a turn, for the sounds.
+@repr(C) @derive(Copy, Eq)
+pub struct Events {
+    pub struck: bool
+    pub killed: bool
+    pub hurt: bool
+    pub healed: bool
+    pub found: bool
+    pub ate: bool
+    pub descended: bool
+}
+
+pub const QUIET: Events = Events {
+    struck: false, killed: false, hurt: false, healed: false, found: false, ate: false, descended: false
+}
+
+/// Everything about a moment, so a copy of it is all that it takes to come back.
+@repr(C) @derive(Copy, Eq)
+pub struct World {
+    pub tiles: [Tile; 350]
+    pub foes: [Foe; 12]
+    pub drops: [Drop; 4]
+    pub mode: Mode
+    pub floor: i32
+    pub turn: i32
+    pub x: i32
+    pub y: i32
+    pub health: i32
+    /// Turns that marrow gave the player so far.
+    pub found: i32
+    /// Which way the player struck in the last turn, if they did.
+    pub strike_x: i32
+    pub strike_y: i32
+    pub random: u32
+    pub events: Events
+}
+
+pub fn at(x: i32, y: i32) -> u64 { (y * WIDE + x).to_u64() }
+
+/// The outermost cells are always bone.
+fn inside(x: i32, y: i32) -> bool { x > 0 && y > 0 && x < WIDE - 1 && y < HIGH - 1 }
+
+/// A step in one of the four directions, or none.
+pub fn step_x(a: Action) -> i32 { match a { .Right => 1, .Left => -1, _ => 0 } }
+pub fn step_y(a: Action) -> i32 { match a { .Down => 1, .Up => -1, _ => 0 } }
+
+fn size(n: i32) -> i32 { if n < 0 { -n } else { n } }
+
+/// How far each cell is from one of them, along hollow ones.
+pub fn World.distances(w: World, x: i32, y: i32) -> [u16; 350] {
+    let field: [u16; 350] = [FAR; 350]
+    let queue: [u16; 350] = [0; 350]
+    field[at(x, y)] = 0
+    queue[0] = at(x, y).to_u16()
+    let next: u64 = 0
+    let end: u64 = 1
+    while next < end {
+        let cell = queue[next].to_i32()
+        next += 1
+        for i in 0..4 {
+            let to = at(cell % WIDE + step_x(ACTIONS[i]), cell / WIDE + step_y(ACTIONS[i]))
+            if w.tiles[to] == Tile.Bone || field[to] != FAR { continue }
+            field[to] = field[cell.to_u64()] + 1
+            queue[end] = to.to_u16()
+            end += 1
+        }
+    }
+    field
+}
+
+/// A number below `n`, by Marsaglia's xorshift.
+@overflow(wrap)
+fn World.random_below(mut w: World, n: u32) -> u32 {
+    w.random ^= w.random << 13
+    w.random ^= w.random >> 17
+    w.random ^= w.random << 5
+    w.random % n
+}
+
+pub fn World.foe_at(w: World, x: i32, y: i32) -> Option<u64> {
+    for i in 0..FOES {
+        let f = w.foes[i]
+        if f.health > 0 && f.x == x && f.y == y { return .Some(i) }
+    }
+    .None
+}
+
+pub fn World.new(seed: u32) -> World {
+    let w = World {
+        tiles: [Tile.Bone; 350]
+        foes: [Foe { kind: Kind.Bacterium, x: 0, y: 0, health: 0, awake: false, ready: false, hit: false }; 12]
+        drops: [Drop { x: 0, y: 0, heals: false, there: false }; 4]
+        mode: Mode.Playing, floor: 1, turn: 0, x: WIDE / 2, y: HIGH / 2, health: MAX_HEALTH, found: 0
+        strike_x: 0, strike_y: 0
+        // Xorshift would be stuck at 0.
+        random: if seed == 0 { 1 } else { seed }
+        events: QUIET
+    }
+    // Seeds that are close together start out alike.
+    for _ in 0..8 { let _ = w.random_below(2) }
+    w.dig()
+    w
+}
+
+/// Makes a floor around where the player is.
+fn World.dig(mut w: World) {
+    w.tiles = [Tile.Bone; 350]
+    // Someone walks about and leaves everywhere hollow, so all of it is connected.
+    let x = w.x
+    let y = w.y
+    let way: u64 = 0
+    let hollow: i32 = 0
+    while hollow < HOLLOW {
+        if w.tiles[at(x, y)] == Tile.Bone {
+            w.tiles[at(x, y)] = Tile.Hollow
+            hollow += 1
+        }
+        if w.random_below(5) < 2 { way = w.random_below(4).to_u64() }
+        let to_x = x + step_x(ACTIONS[way])
+        let to_y = y + step_y(ACTIONS[way])
+        if inside(to_x, to_y) {
+            x = to_x
+            y = to_y
+        } else {
+            way = w.random_below(4).to_u64()
+        }
+    }
+    // A single cell of bone would look like someone.
+    for cell in 0..WIDE * HIGH {
+        let open: i32 = 0
+        for i in 0..4 {
+            let to_x = cell % WIDE + step_x(ACTIONS[i])
+            let to_y = cell / WIDE + step_y(ACTIONS[i])
+            if inside(to_x, to_y) && w.tiles[at(to_x, to_y)] == Tile.Hollow { open += 1 }
+        }
+        if open == 4 { w.tiles[cell.to_u64()] = Tile.Hollow }
+    }
+    let field = w.distances(w.x, w.y)
+    let exit = at(w.x, w.y)
+    for i in 0..field.len() {
+        if field[i] != FAR && field[i] > field[exit] { exit = i }
+    }
+    w.tiles[exit] = Tile.Exit
+    for i in 0..FOES {
+        w.foes[i].health = 0
+        w.foes[i].hit = false
+    }
+    let crowd = std.num.min(2 + w.floor, FOES.to_i32()).to_u64()
+    for i in 0..crowd {
+        let kind = w.pick_kind()
+        if w.pick_cell(field, DISTANCE) is .Some(cell) {
+            w.foes[i] = Foe {
+                kind, x: cell % WIDE, y: cell / WIDE, health: if kind == Kind.Osteoclast { 2 } else { 1 }
+                awake: false, ready: false, hit: false
+            }
+        }
+    }
+    for i in 0..DROPS { w.drops[i].there = false }
+    for i in 0..DROPS - 1 {
+        if w.pick_cell(field, 3) is .Some(cell) {
+            w.drops[i] = Drop { x: cell % WIDE, y: cell / WIDE, heals: i == 0, there: true }
+        }
+    }
+}
+
+/// The deeper, the more kinds there are.
+fn World.pick_kind(mut w: World) -> Kind {
+    let n = w.random_below(6)
+    if n >= 4 && w.floor >= 3 { return Kind.Osteoclast }
+    if n >= 2 && n < 4 && w.floor >= 2 { return Kind.Virus }
+    Kind.Bacterium
+}
+
+/// Somewhere free, at least so far from the player.
+fn World.pick_cell(mut w: World, field: [u16; 350], away: u16) -> Option<i32> {
+    let first = w.random_below(350).to_u64()
+    for i in 0..w.tiles.len() {
+        let cell = ((first + i) % w.tiles.len()).to_i32()
+        let there = field[cell.to_u64()]
+        if there == FAR || there < away || w.tiles[cell.to_u64()] != Tile.Hollow { continue }
+        let taken = w.foe_at(cell % WIDE, cell / WIDE).is_some()
+        for d in w.drops {
+            if d.there && at(d.x, d.y) == cell.to_u64() { taken = true }
+        }
+        if !taken { return .Some(cell) }
+    }
+    .None
+}
+
+/// Takes a turn. Returns false, and changes nothing, if that isn't possible.
+pub fn World.step(mut w: World, action: Action) -> bool {
+    if w.mode != Mode.Playing { return false }
+    let dx = step_x(action)
+    let dy = step_y(action)
+    let to = at(w.x + dx, w.y + dy)
+    if w.tiles[to] == Tile.Bone { return false }
+    w.turn += 1
+    w.events = QUIET
+    w.strike_x = 0
+    w.strike_y = 0
+    if w.foe_at(w.x + dx, w.y + dy) is .Some(i) {
+        w.strike_x = dx
+        w.strike_y = dy
+        w.foes[i].health -= 1
+        w.foes[i].awake = true
+        w.events.struck = true
+        w.events.killed = w.foes[i].health == 0
+    } else {
+        w.x += dx
+        w.y += dy
+        w.pick_up()
+        if w.tiles[to] == Tile.Exit {
+            w.events.descended = true
+            if w.floor == FLOORS {
+                w.mode = Mode.Won
+            } else {
+                w.floor += 1
+                w.dig()
+            }
+            return true
+        }
+    }
+    w.move_foes()
+    if w.health <= 0 {
+        w.health = 0
+        w.mode = Mode.Dead
+    }
+    true
+}
+
+fn World.pick_up(mut w: World) {
+    for i in 0..DROPS {
+        let d = w.drops[i]
+        if !d.there || d.x != w.x || d.y != w.y { continue }
+        if d.heals {
+            // It stays for later if there's nothing to heal.
+            if w.health == MAX_HEALTH { continue }
+            w.health += 1
+            w.events.healed = true
+        } else {
+            w.found += DROP_TURNS
+            w.events.found = true
+        }
+        w.drops[i].there = false
+    }
+}
+
+fn World.move_foes(mut w: World) {
+    // Most turns nobody is near, and then there's no need to look for ways.
+    let near = false
+    for i in 0..FOES {
+        w.foes[i].hit = false
+        let f = w.foes[i]
+        if f.health > 0 && (f.awake || size(f.x - w.x) + size(f.y - w.y) <= HEARING.to_i32()) { near = true }
+    }
+    if !near { return }
+    let field = w.distances(w.x, w.y)
+    for i in 0..FOES {
+        let f = w.foes[i]
+        if f.health <= 0 { continue }
+        if !f.awake {
+            // Waking up takes it the turn.
+            if field[at(f.x, f.y)] <= HEARING { w.foes[i].awake = true }
+            continue
+        }
+        if f.kind == Kind.Osteoclast {
+            w.foes[i].ready = !f.ready
+            if !f.ready { continue }
+        }
+        if size(f.x - w.x) + size(f.y - w.y) == 1 {
+            w.foes[i].hit = true
+            w.health -= if f.kind == Kind.Osteoclast { 2 } else { 1 }
+            w.events.hurt = true
+            continue
+        }
+        match f.kind {
+            .Bacterium => w.chase(i, field)
+            .Virus => {
+                if w.random_below(2) == 0 {
+                    let a = ACTIONS[w.random_below(4).to_u64()]
+                    w.move_foe(i, f.x + step_x(a), f.y + step_y(a))
+                } else {
+                    w.chase(i, field)
+                }
+            }
+            .Osteoclast => w.burrow(i)
+        }
+    }
+}
+
+/// Goes there if it's hollow and free. The player's cell never is.
+fn World.move_foe(mut w: World, i: u64, x: i32, y: i32) {
+    if w.tiles[at(x, y)] != Tile.Hollow || w.foe_at(x, y).is_some() || x == w.x && y == w.y { return }
+    w.foes[i].x = x
+    w.foes[i].y = y
+}
+
+fn World.chase(mut w: World, i: u64, field: [u16; 350]) {
+    let f = w.foes[i]
+    for n in 0..4 {
+        let x = f.x + step_x(ACTIONS[n])
+        let y = f.y + step_y(ACTIONS[n])
+        if field[at(x, y)] < field[at(f.x, f.y)] && w.foe_at(x, y).is_none() {
+            w.move_foe(i, x, y)
+            return
+        }
+    }
+}
+
+/// Straight for the player, whatever is in the way.
+fn World.burrow(mut w: World, i: u64) {
+    let f = w.foes[i]
+    let dx = w.x - f.x
+    let dy = w.y - f.y
+    let x = if size(dx) >= size(dy) { f.x + std.num.clamp(dx, -1, 1) } else { f.x }
+    let y = if size(dx) >= size(dy) { f.y } else { f.y + std.num.clamp(dy, -1, 1) }
+    if w.tiles[at(x, y)] == Tile.Bone {
+        w.tiles[at(x, y)] = Tile.Hollow
+        w.events.ate = true
+    }
+    w.move_foe(i, x, y)
+}
+
+/// Whether anything is after the player.
+pub fn World.in_danger(w: World) -> bool {
+    for f in w.foes {
+        if f.health > 0 && f.awake { return true }
+    }
+    false
+}

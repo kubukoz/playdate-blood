@@ -1,0 +1,7 @@
+name=Bone Marrow
+author=kubukoz
+description=A stem cell's way down through the bone, one turn at a time. The crank takes turns back.
+bundleID=com.kubukoz.bonemarrow
+version=0.1.0
+buildNumber=1
+imagePath=launcher

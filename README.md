@@ -266,6 +266,7 @@ Handles are 64-bit numbers even on the console, and not pointers, because a game
 | `playdate/c/` | The C side: bindings, entry point and update loop |
 | `playdate/template/` | What `new.sh` starts from |
 | `examples/bloodstream/` | The game |
+| `examples/marrow/` | A turn-based game with images, sprites, a tile map and saved runs |
 | `examples/selftest/` | The bindings' tests |
 | `examples/network/` | A test of HTTP and TCP |
 | `test.sh` | Runs the tests |

@@ -1,0 +1,110 @@
+namespace marrow
+
+/// A floor with one corridor, from 1 to 10 in row 1, the player at its left end and nobody else.
+priv fn corridor() -> World {
+    let w = World.new(1)
+    w.tiles = [Tile.Bone; 350]
+    for x in 1i32..11 { w.tiles[at(x, 1)] = Tile.Hollow }
+    for i in 0..FOES { w.foes[i].health = 0 }
+    for i in 0..DROPS { w.drops[i].there = false }
+    w.x = 1
+    w.y = 1
+    w
+}
+
+priv fn foe(kind: Kind, x: i32, y: i32, health: i32) -> Foe {
+    Foe { kind, x, y, health, awake: true, ready: false, hit: false }
+}
+
+test "every floor can be crossed, and nobody starts next to you" {
+    for seed in 1u32..400 {
+        let w = World.new(seed)
+        for floor in 1i32..FLOORS + 1 {
+            assert w.floor == floor
+            let field = w.distances(w.x, w.y)
+            let exits: i32 = 0
+            for i in 0..w.tiles.len() {
+                if w.tiles[i] != Tile.Exit { continue }
+                exits += 1
+                assert field[i] != FAR && field[i] >= 10
+            }
+            assert exits == 1
+            let there: i32 = 0
+            for f in w.foes {
+                if f.health == 0 { continue }
+                there += 1
+                assert field[at(f.x, f.y)] >= DISTANCE && field[at(f.x, f.y)] != FAR
+            }
+            assert there == floor + 2
+            // Down, without the walk there.
+            w.floor += 1
+            w.dig()
+        }
+    }
+}
+
+/// Plays two runs.
+priv fn check_pilot(first: u32) needs { std.test.Asserts } {
+    for seed in first..first + 2 {
+        let w = World.new(seed)
+        while w.mode == Mode.Playing && w.turn < 1000 { let _ = w.step(w.advise()) }
+        if w.mode != Mode.Won { std.test.fail_msg("seed $seed ended on floor ${w.floor}, after ${w.turn} turns") }
+    }
+}
+
+// Apart, so that they run side by side.
+test "the pilot gets out without taking a turn back, 1" { check_pilot(1) }
+test "the pilot gets out without taking a turn back, 2" { check_pilot(3) }
+test "the pilot gets out without taking a turn back, 3" { check_pilot(5) }
+test "the pilot gets out without taking a turn back, 4" { check_pilot(7) }
+test "the pilot gets out without taking a turn back, 5" { check_pilot(9) }
+test "the pilot gets out without taking a turn back, 6" { check_pilot(11) }
+test "the pilot gets out without taking a turn back, 7" { check_pilot(13) }
+test "the pilot gets out without taking a turn back, 8" { check_pilot(15) }
+
+test "walls take no turn" {
+    let w = corridor()
+    let before = w
+    assert !w.step(Action.Up)
+    assert w == before
+}
+
+test "whoever closes the gap gets hit first" {
+    let w = corridor()
+    w.foes[0] = foe(Kind.Bacterium, 3, 1, 1)
+    let hasty = w
+    assert hasty.step(Action.Right)
+    assert hasty.health == MAX_HEALTH - 1
+    assert w.step(Action.Wait)
+    assert w.foes[0].x == 2 && w.health == MAX_HEALTH
+    assert w.step(Action.Right)
+    assert w.foes[0].health == 0 && w.health == MAX_HEALTH && w.x == 1
+}
+
+test "an osteoclast eats through bone, every second turn" {
+    let w = corridor()
+    w.foes[0] = foe(Kind.Osteoclast, 1, 5, 2)
+    assert w.step(Action.Wait)
+    assert w.foes[0].y == 5 && w.foes[0].ready
+    assert w.step(Action.Wait)
+    assert w.foes[0].y == 4 && w.tiles[at(1, 4)] == Tile.Hollow && w.events.ate
+}
+
+test "you can die, and then nothing moves" {
+    let w = corridor()
+    w.health = 1
+    w.foes[0] = foe(Kind.Bacterium, 2, 1, 1)
+    assert w.step(Action.Wait)
+    assert w.mode == Mode.Dead && !w.step(Action.Wait)
+}
+
+test "a red cell waits until it's needed" {
+    let w = corridor()
+    w.drops[0] = Drop { x: 2, y: 1, heals: true, there: true }
+    assert w.step(Action.Right)
+    assert w.drops[0].there
+    w.health = 2
+    assert w.step(Action.Left)
+    assert w.step(Action.Right)
+    assert !w.drops[0].there && w.health == 3
+}

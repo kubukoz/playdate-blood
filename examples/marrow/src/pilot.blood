@@ -1,0 +1,51 @@
+namespace marrow
+
+/// How many turns the pilot looks ahead.
+const DEPTH: i32 = 4
+
+/// How good a moment looks. `exit` has the distance to this floor's exit from everywhere.
+fn World.promise(w: World, floor: i32, exit: [u16; 350]) -> i32 {
+    match w.mode {
+        .Won => return 1000000
+        .Dead => return -1000000
+        .Playing => {}
+    }
+    let far: i32 = if w.floor > floor { -100 } else { exit[at(w.x, w.y)].to_i32() }
+    // Asleep or not, or it would stay away from the exit rather than wake anyone.
+    let foes: i32 = 0
+    for f in w.foes { foes += f.health }
+    w.health * 40 + w.found * 2 - far * 2 - foes * 5
+}
+
+fn World.search(w: World, depth: i32, floor: i32, exit: [u16; 350]) -> i32 {
+    if depth == 0 || w.floor > floor || w.mode != Mode.Playing { return w.promise(floor, exit) + depth }
+    let best: i32 = -2000000
+    let danger = w.in_danger()
+    for a in ACTIONS {
+        // Waiting is only good for letting something come.
+        if a == Action.Wait && !danger { continue }
+        let next = w
+        if next.step(a) { best = std.num.max(best, next.search(depth - 1, floor, exit)) }
+    }
+    best
+}
+
+/// What the pilot would do. It knows what the virus will roll, but nothing else that you don't.
+pub fn World.advise(w: World) -> Action {
+    let exit = w.distances(w.x, w.y)
+    for i in 0..w.tiles.len() {
+        if w.tiles[i] == Tile.Exit { exit = w.distances(i.to_i32() % WIDE, i.to_i32() / WIDE) }
+    }
+    let best = Action.Wait
+    let most: i32 = -3000000
+    for a in ACTIONS {
+        let next = w
+        if !next.step(a) { continue }
+        let promise = next.search(DEPTH - 1, w.floor, exit)
+        if promise > most {
+            most = promise
+            best = a
+        }
+    }
+    best
+}

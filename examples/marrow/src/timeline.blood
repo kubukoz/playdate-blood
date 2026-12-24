@@ -1,0 +1,77 @@
+namespace marrow
+
+/// How many moments are kept.
+pub const PAST: u64 = 64
+/// How many turns the player can take back before finding any marrow.
+pub const START_TURNS: i32 = 6
+
+/// The last moments, and which one the player is looking at. Moving through them is free; it costs
+/// marrow only once a turn is taken from the past, and then the moments after it are gone.
+@repr(C)
+pub struct Timeline {
+    pub moments: [World; 64]
+    /// Where in `moments` the oldest one is. They go round.
+    pub first: u64
+    pub count: u64
+    /// The one the player is at, from the oldest.
+    pub place: u64
+    /// Turns taken back so far. Unlike what a `World` has, going back doesn't undo it, or the same
+    /// drop of marrow could be found again and again.
+    pub spent: i32
+}
+
+/// Starts over from a moment. It works in place, since a whole `Timeline` is about as big as the
+/// console's stack.
+pub fn Timeline.restart(mut t: Timeline, w: World, spent: i32) {
+    t.moments[0] = w
+    t.first = 0
+    t.count = 1
+    t.place = 0
+    t.spent = spent
+}
+
+fn Timeline.moment(t: Timeline, place: u64) -> World { t.moments[(t.first + place) % PAST] }
+
+pub fn Timeline.now(t: Timeline) -> World { t.moment(t.place) }
+
+/// The last moment, even while the player looks at an earlier one.
+pub fn Timeline.latest(t: Timeline) -> World { t.moment(t.count - 1) }
+
+/// How many turns back the player is.
+pub fn Timeline.back(t: Timeline) -> i32 { (t.count - 1 - t.place).to_i32() }
+
+/// How many more turns the player could take back from a place.
+fn Timeline.left_at(t: Timeline, place: u64) -> i32 {
+    START_TURNS + t.moment(place).found - t.spent - (t.count - 1 - place).to_i32()
+}
+
+pub fn Timeline.left(t: Timeline) -> i32 { t.left_at(t.place) }
+
+/// Goes one turn back, if there's one, and marrow for it.
+pub fn Timeline.rewind(mut t: Timeline) -> bool {
+    if t.place == 0 || t.left_at(t.place - 1) < 0 { return false }
+    t.place -= 1
+    true
+}
+
+pub fn Timeline.forward(mut t: Timeline) -> bool {
+    if t.place + 1 == t.count { return false }
+    t.place += 1
+    true
+}
+
+/// Takes a turn from where the player is. Returns whether that was possible.
+pub fn Timeline.act(mut t: Timeline, action: Action) -> bool {
+    let w = t.now()
+    if !w.step(action) { return false }
+    t.spent += t.back()
+    t.count = t.place + 1
+    if t.count == PAST {
+        t.first = (t.first + 1) % PAST
+    } else {
+        t.count += 1
+        t.place += 1
+    }
+    t.moments[(t.first + t.place) % PAST] = w
+    true
+}
