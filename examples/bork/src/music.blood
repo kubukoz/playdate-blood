@@ -1,0 +1,67 @@
+namespace bork
+
+// A lazy pentatonic tune at 96 beats a minute, with two steps to a beat. Times are in samples,
+// 44,100 a second, by the console's audio clock.
+
+const STEP: u32 = 13781
+/// How far ahead notes are scheduled: longer than a frame, shorter than a step.
+const AHEAD: u32 = 4410
+
+/// The bass note of each bar, as MIDI notes: D, Bm, G, A, twice.
+const ROOTS: [i32; 8] = [50, 47, 43, 45, 50, 47, 43, 45]
+/// Eight steps a bar, and 0 for a rest.
+const TUNE: [i32; 64] = [
+    74, 0, 78, 81, 0, 78, 76, 0
+    74, 0, 71, 0, 74, 0, 0, 0
+    71, 0, 74, 76, 0, 74, 71, 0
+    69, 0, 71, 0, 76, 0, 0, 0
+    74, 0, 78, 81, 0, 83, 81, 0
+    78, 0, 76, 0, 74, 0, 71, 0
+    74, 76, 0, 78, 0, 76, 74, 0
+    76, 0, 0, 69, 0, 0, 0, 0
+]
+
+@repr(C)
+pub struct Music {
+    /// The next step to schedule, and when it's due.
+    pub next: u32
+    pub at: u32
+    pub bass: playdate.Synth
+    pub lead: playdate.Synth
+    pub shaker: playdate.Synth
+}
+
+pub fn Music.new() -> Music needs { playdate.Synths } {
+    Music {
+        next: 0, at: 0
+        bass: new_synth(.Triangle, 0.3, 0.3)
+        lead: new_synth(.Triangle, 0.25, 0.0)
+        shaker: new_synth(.Noise, 0.03, 0.0)
+    }
+}
+
+/// Plays what's due. Call it every frame. A feast doubles the tune's octave and adds a beat.
+/// `duck` makes the tune quieter, to leave room for the sound effects.
+@overflow(wrap)
+pub fn Music.play(mut m: Music, feast: bool, duck: bool) needs { playdate.Synths, playdate.Sound } {
+    let now = playdate.Sound.time()
+    // After a pause, go on from here instead of catching up.
+    if m.at - now + STEP > STEP * 2 + AHEAD { m.at = now }
+    // Adding a step keeps this positive when it's a little late.
+    if m.at - now + STEP > STEP + AHEAD { return }
+    let place = (m.next % 8).to_u64()
+    let bar = (m.next / 8 % 8).to_u64()
+    if place == 0 || place == 3 || place == 6 {
+        let fifth: i32 = if place == 3 { 7 } else { 0 }
+        playdate.Synths.play_midi_note(m.bass, (ROOTS[bar] + fifth).to_f32(), 0.35, 0.25, m.at)
+    }
+    if feast || place % 2 == 1 { playdate.Synths.play_note(m.shaker, 6000.0, 0.07, 0.03, m.at) }
+    let note = TUNE[bar * 8 + place]
+    if note > 0 {
+        let octave: i32 = if feast { 12 } else { 0 }
+        let volume: f32 = if duck { 0.08 } else { 0.22 }
+        playdate.Synths.play_midi_note(m.lead, (note + octave).to_f32(), volume, 0.25, m.at)
+    }
+    m.next += 1
+    m.at += STEP
+}

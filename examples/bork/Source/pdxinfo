@@ -1,0 +1,7 @@
+name=Conveyor Bork
+author=kubukoz
+description=A hungry shiba, a conveyor belt of snacks, and you.
+bundleID=com.kubukoz.conveyorbork
+version=0.1.0
+buildNumber=1
+imagePath=launcher

@@ -1,0 +1,104 @@
+namespace bork
+
+/// Everything the game remembers between frames.
+@repr(C)
+pub struct Game {
+    pub world: World
+    pub kit: Kit
+    pub music: Music
+    /// In seconds.
+    pub time: f32
+    /// Time that no step has covered yet, and what the player did in it.
+    pub lag: f32
+    pub pressed: bool
+    pub cranked: f32
+    /// The autopilot plays, for tools/gif.sh.
+    pub auto: bool
+}
+
+/// Places the belt moves in one turn of the crank.
+const GEARING: f32 = 4.0
+
+@export("pd_game_size")
+pub fn size_of_game() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+@export("pd_game_start")
+pub fn start(mut game: Game) needs { playdate.Api } {
+    game.kit = Kit.new()
+    game.music = Music.new()
+    let seed: [u8; 1] = [0]
+    if playdate.read_file("autoplay", mut seed) == .Some(1) {
+        game.auto = true
+        game.world = World.new(seed[0].to_u32(), Mode.Playing)
+        // Time is simulated on autopilot, so go as fast as possible.
+        playdate.Display.set_refresh_rate(0.0)
+    } else {
+        let fraction: u32 = 0
+        game.world = World.new(playdate.System.seconds_since_epoch(mut fraction), Mode.Title)
+        playdate.Display.set_refresh_rate(50.0)
+    }
+    playdate.System.reset_elapsed_time()
+}
+
+@export("pd_game_update")
+pub fn update(mut game: Game) -> bool needs { playdate.Api } {
+    let dt = std.f32.min(playdate.System.elapsed_time(), 0.08)
+    playdate.System.reset_elapsed_time()
+    if game.auto {
+        // The GIF has 25 frames a second.
+        game.time += 2.0 * STEP_SECONDS
+        for _ in 0..2 { game.step(game.world.advise()) }
+    } else {
+        game.time += dt
+        game.play(playdate.buttons(), dt)
+    }
+    let w = game.world
+    let duck = w.act != Act.Waiting && w.act_steps < 35 || w.mode == Mode.Over && w.mode_steps < 50
+    game.music.play(w.feast > 0, duck)
+    game.world.draw(game.kit, game.time, playdate.System.is_crank_docked())
+    true
+}
+
+/// Runs as many steps as the time since the last frame needs.
+fn Game.play(mut g: Game, b: playdate.ButtonState, dt: f32) needs { playdate.Api } {
+    let pushed = b.pushed.has(playdate.A) || b.pushed.has(playdate.B)
+    // After the end, wait a little, so that a late press doesn't skip it.
+    let ready = g.world.mode == Mode.Title || g.world.mode == Mode.Over && g.world.mode_steps > 50
+    if ready && pushed {
+        g.world = World.new(g.world.seed, Mode.Playing)
+        g.lag = 0.0
+        g.pressed = false
+        g.cranked = 0.0
+        return
+    }
+    let right: f32 = if b.held.has(playdate.RIGHT) { 1.0 } else { 0.0 }
+    let left: f32 = if b.held.has(playdate.LEFT) { 1.0 } else { 0.0 }
+    // A frame can have no step, so a press or a turn waits for the next one.
+    if pushed { g.pressed = true }
+    g.cranked += playdate.System.crank_change() / 360.0 * GEARING
+    g.lag += dt
+    while g.lag >= STEP_SECONDS {
+        g.lag -= STEP_SECONDS
+        g.step(Input { turn: g.cranked, run: right - left, pass: g.pressed })
+        g.pressed = false
+        g.cranked = 0.0
+    }
+}
+
+fn Game.step(mut g: Game, input: Input) needs { playdate.Api } {
+    g.world.step(input)
+    if g.world.events.over { g.kit.finish(g.world.score) }
+    g.kit.play(g.world.events, g.world.streak)
+}
+
+/// Never runs. A device build keeps only what `main` reaches, so this reaches every export.
+pub fn main() -> u8 {
+    provide { playdate.Api } {
+        let game = Game {
+            world: World.new(0, Mode.Title), kit: Kit.new(), music: Music.new()
+            time: 0.0, lag: 0.0, pressed: false, cranked: 0.0, auto: false
+        }
+        start(mut game)
+        if update(mut game) && size_of_game() > 0 { 0 } else { 1 }
+    }
+}

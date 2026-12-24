@@ -1,0 +1,128 @@
+namespace bork
+
+const STILL: Input = Input { turn: 0.0, run: 0.0, pass: false }
+const PASS: Input = Input { turn: 0.0, run: 0.0, pass: true }
+
+/// A world with `food` in front of the shiba, who wants fish.
+fn serving(food: Food) -> World {
+    let w = World.new(1, Mode.Playing)
+    w.dishes[0] = food
+    w.wishes[0] = Food.Fish
+    w.wish_count = 1
+    w
+}
+
+test "the right dish scores, and makes room for a new wish" {
+    let w = serving(Food.Fish)
+    w.step(PASS)
+    assert w.events.passed
+    assert w.score == 10
+    assert w.mood > 0.9
+    assert w.dishes[0] == Food.Nothing
+    assert !w.granted[0]
+}
+
+test "a group of wishes can be granted in any order" {
+    let w = serving(Food.Bone)
+    w.wishes = [Food.Fish, Food.Bone, Food.Bone]
+    w.wish_count = 3
+    w.step(PASS)
+    assert w.granted == [false, true, false]
+    for _ in 0..FLIGHT { w.step(STILL) }
+    w.dishes[0] = Food.Bone
+    w.step(PASS)
+    assert w.granted == [false, true, true]
+    for _ in 0..FLIGHT { w.step(STILL) }
+    // Both bones have come, so another one is wrong.
+    w.dishes[0] = Food.Bone
+    w.step(PASS)
+    assert w.events.refused
+    w.dishes[0] = Food.Fish
+    w.step(PASS)
+    assert w.fed == 3
+    assert w.granted == [false; 3]
+}
+
+test "the wrong dish stays, and ends the streak" {
+    let w = serving(Food.Carrot)
+    w.streak = 7
+    w.step(PASS)
+    assert w.events.refused
+    assert w.dishes[0] == Food.Carrot
+    assert w.streak == 0
+    assert w.score == 0
+    assert w.mood < 0.7
+}
+
+test "chocolate is worse" {
+    let wrong = serving(Food.Carrot)
+    let bad = serving(Food.Chocolate)
+    wrong.step(PASS)
+    bad.step(PASS)
+    assert bad.mood < wrong.mood
+}
+
+test "a feast takes any treat, but no onions" {
+    let w = serving(Food.Fish)
+    w.appetite = APPETITE - 1
+    w.step(PASS)
+    assert w.events.feast
+    for _ in 0..FLIGHT { w.step(STILL) }
+    w.dishes[0] = Food.Bone
+    w.step(PASS)
+    assert w.fed == 2
+    for _ in 0..FLIGHT { w.step(STILL) }
+    w.dishes[0] = Food.Onion
+    w.step(PASS)
+    assert w.events.refused
+    assert w.feast == 0
+}
+
+test "a tap on the D-pad moves the belt by one dish" {
+    for run in 0..2 {
+        let w = World.new(1, Mode.Playing)
+        for _ in 0..3 { w.step(Input { run: if run == 0 { -1.0 } else { 1.0 }, ..STILL }) }
+        for _ in 0..30 { w.step(STILL) }
+        let there: u64 = if run == 0 { 1 } else { 11 }
+        assert w.front() == .Some(there)
+    }
+}
+
+test "the belt stays where the crank leaves it" {
+    let w = World.new(1, Mode.Playing)
+    w.step(Input { turn: -0.3, ..STILL })
+    let there = w.belt
+    for _ in 0..100 { w.step(STILL) }
+    assert w.belt == there
+}
+
+test "there's a dish to pass wherever the belt stops" {
+    for i in 0..100 {
+        let w = World.new(1, Mode.Playing)
+        w.belt = i.to_f32() * 0.01
+        assert w.front().is_some()
+    }
+}
+
+test "a shiba without food gives up" {
+    let w = World.new(1, Mode.Playing)
+    let steps: u32 = 0
+    while w.mode == Mode.Playing {
+        w.step(STILL)
+        steps += 1
+    }
+    assert steps > 600
+    assert steps < 1200
+}
+
+test "what the shiba wants is always on the belt" {
+    for seed in 1..41 {
+        let w = World.new(seed.to_u32(), Mode.Playing)
+        for _ in 0..6000 {
+            w.step(w.advise())
+            if w.mode == Mode.Over { break }
+            if w.feast == 0 { assert w.wanted_offset().is_some() }
+        }
+        assert w.fed > 25
+    }
+}

@@ -1,0 +1,509 @@
+namespace bork
+
+/// How far apart dishes are.
+const SPACING: f32 = 64.0
+const MIDDLE: f32 = 200.0
+
+/// Sine to within 0.06, which is plenty for a wobble, of an angle in full turns.
+fn wave(turns: f32) -> f32 {
+    let t = turns - std.f32.floor(turns)
+    if t < 0.5 { 16.0 * t * (0.5 - t) } else { 16.0 * (t - 0.5) * (t - 1.0) }
+}
+
+fn px(x: f32) -> i32 { std.f32.floor(x + 0.5).to_i32() }
+
+fn rect(x: i32, y: i32, w: i32, h: i32, color: playdate.Color) needs { playdate.Graphics } {
+    playdate.Graphics.fill_rect(x, y, w, h, color)
+}
+
+fn stroke(x1: i32, y1: i32, x2: i32, y2: i32, width: i32, color: playdate.Color) needs { playdate.Graphics } {
+    playdate.Graphics.draw_line(x1, y1, x2, y2, width, color)
+}
+
+/// A white box with a black edge.
+fn panel(x: i32, y: i32, w: i32, h: i32, radius: i32) needs { playdate.Graphics } {
+    playdate.Graphics.fill_round_rect(x, y, w, h, radius, playdate.BLACK)
+    playdate.Graphics.fill_round_rect(x + 2, y + 2, w - 4, h - 4, radius - 2, playdate.WHITE)
+}
+
+/// Where to draw something: the place of its origin, its tilt in turns, and its size.
+@derive(Copy)
+struct Pose { pub x: f32, pub y: f32, pub tilt: f32, pub scale: f32 }
+
+fn Pose.at_x(p: Pose, x: f32, y: f32) -> f32 {
+    p.x + p.scale * (x * wave(p.tilt + 0.25) - y * wave(p.tilt))
+}
+
+fn Pose.at_y(p: Pose, x: f32, y: f32) -> f32 {
+    p.y + p.scale * (x * wave(p.tilt) + y * wave(p.tilt + 0.25))
+}
+
+fn Pose.disc(p: Pose, x: f32, y: f32, r: f32, color: playdate.Color) needs { playdate.Graphics } {
+    playdate.fill_circle(px(p.at_x(x, y)), px(p.at_y(x, y)), std.num.max(px(r * p.scale), 1), color)
+}
+
+fn Pose.line(p: Pose, x1: f32, y1: f32, x2: f32, y2: f32, width: i32, color: playdate.Color) needs { playdate.Graphics } {
+    stroke(px(p.at_x(x1, y1)), px(p.at_y(x1, y1)), px(p.at_x(x2, y2)), px(p.at_y(x2, y2)), width, color)
+}
+
+/// Puts a curve through points, which are x and y in turn, into `out`. Returns how many points it has.
+fn Pose.curve(p: Pose, points: [f32], mut out: [i32; 192]) -> u64 {
+    let count = points.len() / 2
+    for i in 0..count {
+        let a = (i + count - 1) % count * 2
+        let b = i * 2
+        let c = (i + 1) % count * 2
+        let d = (i + 2) % count * 2
+        for k in 0..4 {
+            // Catmull and Rom's spline.
+            let t = k.to_f32() / 4.0
+            let wa = ((2.0 - t) * t - 1.0) * t / 2.0
+            let wb = ((3.0 * t - 5.0) * t * t + 2.0) / 2.0
+            let wc = ((4.0 - 3.0 * t) * t + 1.0) * t / 2.0
+            let wd = (t - 1.0) * t * t / 2.0
+            let x = points[a] * wa + points[b] * wb + points[c] * wc + points[d] * wd
+            let y = points[a + 1] * wa + points[b + 1] * wb + points[c + 1] * wc + points[d + 1] * wd
+            out[i * 8 + k * 2] = px(p.at_x(x, y))
+            out[i * 8 + k * 2 + 1] = px(p.at_y(x, y))
+        }
+    }
+    count * 4
+}
+
+/// A curve through points, with a black edge if `edge` isn't 0.
+fn Pose.blob(p: Pose, points: [f32], color: playdate.Color, edge: i32) needs { playdate.Graphics } {
+    let out: [i32; 192] = [0; 192]
+    let n = p.curve(points, mut out)
+    playdate.Graphics.fill_polygon(out[0..n * 2], color, .NonZero)
+    if edge == 0 { return }
+    for i in 0..n {
+        let j = (i + 1) % n
+        stroke(out[i * 2], out[i * 2 + 1], out[j * 2], out[j * 2 + 1], edge, playdate.BLACK)
+        if edge > 2 { playdate.fill_circle(out[i * 2], out[i * 2 + 1], 1, playdate.BLACK) }
+    }
+}
+
+/// Puts all of a shape that mirrors itself into `all`, given its right side from top to bottom.
+/// Returns how many numbers that is.
+fn mirror(half: [f32], mut all: [f32; 48]) -> u64 {
+    let count = half.len() / 2
+    for i in 0..count {
+        all[i * 2] = half[i * 2]
+        all[i * 2 + 1] = half[i * 2 + 1]
+    }
+    // The first and last points are on the middle line.
+    for i in 1..count - 1 {
+        let to = (2 * count - 2 - i) * 2
+        all[to] = -half[i * 2]
+        all[to + 1] = half[i * 2 + 1]
+    }
+    (2 * count - 2) * 2
+}
+
+/// The same as `blob` for a shape that mirrors itself.
+fn Pose.twin(p: Pose, half: [f32], color: playdate.Color, edge: i32) needs { playdate.Graphics } {
+    let all: [f32; 48] = [0.0; 48]
+    let length = mirror(half, mut all)
+    p.blob(all[0..length], color, edge)
+}
+
+/// A food about 32 pixels wide.
+fn Food.draw(f: Food, p: Pose) needs { playdate.Graphics } {
+    let gray = playdate.Color.shade(11)
+    match f {
+        .Nothing => {}
+        .Onigiri => {
+            p.twin([0.0, -15.0, 6.0, -12.0, 15.0, 5.0, 12.0, 12.0, 0.0, 13.0], playdate.WHITE, 2)
+            for x in 0..11 { p.line(x.to_f32() - 5.0, 2.0, x.to_f32() - 5.0, 12.0, 2, playdate.BLACK) }
+        }
+        .Bone => p.twin([
+            0.0, -4.0, 8.0, -4.0, 10.0, -9.0, 15.0, -10.0, 18.0, -5.0, 15.0, 0.0
+            18.0, 5.0, 15.0, 10.0, 10.0, 9.0, 8.0, 4.0, 0.0, 4.0
+        ], playdate.WHITE, 2)
+        .Fish => {
+            p.blob([
+                -17.0, 0.0, -8.0, -8.0, 3.0, -7.0, 9.0, -1.5, 17.0, -9.0, 15.0, 0.0
+                17.0, 9.0, 9.0, 1.5, 3.0, 7.0, -8.0, 8.0
+            ], gray, 2)
+            p.disc(-11.0, -2.0, 2.0, playdate.BLACK)
+            p.line(-6.0, -5.0, -5.0, 5.0, 2, playdate.BLACK)
+        }
+        .Watermelon => {
+            p.twin([0.0, -9.0, 10.0, -9.0, 18.0, -9.0, 14.0, 4.0, 7.0, 10.0, 0.0, 12.0], playdate.WHITE, 2)
+            p.twin([0.0, -8.0, 8.0, -8.0, 13.0, -8.0, 10.0, 1.0, 5.0, 6.0, 0.0, 7.0], playdate.Color.shade(5), 0)
+            p.disc(-6.0, -4.0, 1.5, playdate.WHITE)
+            p.disc(6.0, -4.0, 1.5, playdate.WHITE)
+            p.disc(0.0, 1.0, 1.5, playdate.WHITE)
+        }
+        .Carrot => {
+            p.line(0.0, -6.0, -6.0, -15.0, 3, playdate.BLACK)
+            p.line(0.0, -6.0, 0.0, -17.0, 3, playdate.BLACK)
+            p.line(0.0, -6.0, 6.0, -15.0, 3, playdate.BLACK)
+            p.twin([0.0, -8.0, 6.0, -7.0, 8.0, -2.0, 4.0, 8.0, 0.0, 15.0], gray, 2)
+            p.line(-6.0, -1.0, -1.0, 0.0, 1, playdate.BLACK)
+            p.line(5.0, 3.0, 1.0, 4.0, 1, playdate.BLACK)
+        }
+        .Steak => {
+            p.blob([
+                -16.0, -2.0, -9.0, -10.0, 3.0, -9.0, 14.0, -6.0, 17.0, 3.0, 9.0, 10.0, -2.0, 7.0, -12.0, 8.0
+            ], playdate.WHITE, 2)
+            p.blob([
+                -12.0, -2.0, -7.0, -7.0, 3.0, -6.0, 11.0, -3.0, 13.0, 2.0, 8.0, 6.0, -2.0, 3.0, -10.0, 5.0
+            ], playdate.Color.shade(6), 0)
+            p.disc(5.0, -1.0, 4.0, playdate.BLACK)
+            p.disc(5.0, -1.0, 2.5, playdate.WHITE)
+        }
+        .Chocolate => {
+            for y in 0..23 { p.line(-14.0, y.to_f32() - 11.0, 14.0, y.to_f32() - 11.0, 2, playdate.BLACK) }
+            p.line(-12.0, -4.0, 12.0, -4.0, 1, playdate.WHITE)
+            p.line(-12.0, 4.0, 12.0, 4.0, 1, playdate.WHITE)
+            p.line(-5.0, -10.0, -5.0, 10.0, 1, playdate.WHITE)
+            p.line(5.0, -10.0, 5.0, 10.0, 1, playdate.WHITE)
+        }
+        .Onion => {
+            p.line(0.0, -8.0, -4.0, -17.0, 2, playdate.BLACK)
+            p.line(0.0, -8.0, 3.0, -17.0, 2, playdate.BLACK)
+            p.twin([0.0, -12.0, 4.0, -7.0, 14.0, 0.0, 13.0, 9.0, 5.0, 13.0, 0.0, 13.0], playdate.WHITE, 2)
+            p.twin([0.0, -9.0, 5.0, -2.0, 6.0, 5.0, 3.0, 12.0, 0.0, 12.0], playdate.WHITE, 1)
+        }
+    }
+}
+
+fn draw_heart(x: f32, y: f32, scale: f32) needs { playdate.Graphics } {
+    let p = Pose { x, y, tilt: 0.0, scale }
+    p.disc(-4.0, -3.0, 5.0, playdate.BLACK)
+    p.disc(4.0, -3.0, 5.0, playdate.BLACK)
+    let points: [i32; 6] = [
+        px(p.at_x(-9.0, 0.0)), px(p.at_y(0.0, -1.0)), px(p.at_x(9.0, 0.0)), px(p.at_y(0.0, -1.0)), px(x), px(p.at_y(0.0, 10.0))
+    ]
+    playdate.Graphics.fill_polygon(points, playdate.BLACK, .NonZero)
+}
+
+fn draw_lantern(x: i32, time: f32) needs { playdate.Graphics } {
+    let sway = px(2.0 * wave(time * 0.2 + x.to_f32() * 0.01))
+    stroke(x, 24, x + sway, 40, 1, playdate.BLACK)
+    let left = x + sway - 17
+    playdate.Graphics.fill_ellipse(left, 42, 34, 40, 0.0, 0.0, playdate.BLACK)
+    playdate.Graphics.fill_ellipse(left + 2, 44, 30, 36, 0.0, 0.0, playdate.Color.shade(13))
+    for i in 0..4 { stroke(left + 4, 51 + i.to_i32() * 7, left + 29, 51 + i.to_i32() * 7, 1, playdate.BLACK) }
+    rect(left + 9, 40, 16, 4, playdate.BLACK)
+    rect(left + 9, 80, 16, 4, playdate.BLACK)
+}
+
+/// The shop, and rays of joy during a feast.
+fn World.draw_shop(w: World, time: f32) needs { playdate.Graphics } {
+    playdate.Graphics.clear(playdate.WHITE)
+    if w.feast > 0 {
+        for i in 0..12 {
+            let a = i.to_f32() / 12.0 + time * 0.05
+            playdate.Graphics.fill_triangle(
+                200, 100, 200 + px(300.0 * wave(a + 0.25)), 100 + px(300.0 * wave(a))
+                200 + px(300.0 * wave(a + 0.29)), 100 + px(300.0 * wave(a + 0.04)), playdate.Color.shade(14)
+            )
+        }
+    }
+    // Panelling.
+    rect(0, 126, 400, 40, playdate.Color.shade(13))
+    stroke(0, 126, 400, 126, 2, playdate.BLACK)
+    for i in 0..10 { stroke(i.to_i32() * 44 + 2, 126, i.to_i32() * 44 + 2, 166, 1, playdate.BLACK) }
+    draw_lantern(36, time)
+    draw_lantern(88, time)
+}
+
+const HEAD: [f32; 26] = [
+    0.0, -38.0, 14.0, -38.0, 23.0, -42.0, 34.0, -64.0, 41.0, -58.0, 45.0, -30.0, 50.0, -10.0
+    59.0, 10.0, 56.0, 25.0, 44.0, 36.0, 24.0, 44.0, 10.0, 47.0, 0.0, 47.0
+]
+
+/// The middle of the tail from the shiba's back to its tip, which curls in.
+const TAIL: [f32; 16] = [
+    0.0, 0.0, 14.0, -1.0, 26.0, -9.0, 31.0, -22.0, 26.0, -34.0, 14.0, -36.0, 7.0, -27.0, 13.0, -19.0
+]
+
+/// A tail that grows from `x`, `y`. The tip wags by `wag`, and the rest less.
+fn draw_tail(x: f32, y: f32, wag: f32, fur: playdate.Color) needs { playdate.Graphics } {
+    // First the edge of all of it, then the fur.
+    for pass in 0..2 {
+        for i in 0..29 {
+            let at = i / 4 * 2
+            let next = std.num.min(at + 2, 14)
+            let part = (i % 4).to_f32() / 4.0
+            let along = i.to_f32() / 28.0
+            let cx = x + TAIL[at] + (TAIL[next] - TAIL[at]) * part + wag * along
+            let cy = y + TAIL[at + 1] + (TAIL[next + 1] - TAIL[at + 1]) * part
+            let r = 9.0 - 3.0 * along
+            if pass == 0 { playdate.fill_circle(px(cx), px(cy), px(r + 2.5), playdate.BLACK) }
+            else { playdate.fill_circle(px(cx), px(cy), px(r), if i > 23 { playdate.WHITE } else { fur }) }
+        }
+    }
+}
+
+/// The shiba, who looks at `gaze`, from -1 on the left to 1 on the right.
+fn World.draw_shiba(w: World, time: f32, gaze: f32) needs { playdate.Graphics } {
+    let fur = playdate.Color.shade(10)
+    let over = w.mode == Mode.Over
+    let eating = w.act == Act.Eating && w.act_steps >= FLIGHT
+    let catching = w.act == Act.Eating && !eating
+    let refusing = w.act == Act.Refusing
+    let happy = eating || w.feast > 0
+    let sad = w.mode == Mode.Playing && w.mood < 0.3 && !happy
+    let act = w.act_steps.to_f32()
+
+    // The tail wags more when there's a reason to.
+    let wag = if over { 0.0 } else if happy { 7.0 * wave(time * 3.0) } else { 3.0 * wave(time * 0.6) }
+    draw_tail(246.0, 154.0, wag, fur)
+
+    let breath = wave(time * 0.35)
+    let body = Pose { x: MIDDLE, y: 132.0, tilt: 0.0, scale: 1.0 }
+    body.twin([0.0, -20.0, 30.0, -8.0, 50.0 + breath, 14.0, 58.0, 50.0, 0.0, 56.0], fur, 3)
+    if !over { body.twin([0.0, -10.0, 22.0, 0.0, 30.0, 20.0, 28.0, 50.0, 0.0, 54.0], playdate.WHITE, 0) }
+
+    // The head tilts now and then, as if that helps.
+    let curious = std.f32.clamp(wave(time * 0.13) * 3.0 - 1.8, 0.0, 1.0)
+    let shake = if refusing { 5.0 * wave(act * 0.09) * std.f32.max(1.0 - act / 40.0, 0.0) } else { 0.0 }
+    let chew = if eating { wave(act * 0.09) } else { 0.0 }
+    let stretch: f32 = if catching { -6.0 } else { 0.0 }
+    let bounce = if w.feast > 0 { 3.0 * wave(time * 2.0) } else { 0.0 }
+    let sink: f32 = if over { 6.0 } else if sad { 4.0 } else { 0.0 }
+    let head = Pose {
+        x: MIDDLE + shake, y: 92.0 + breath + stretch + bounce + sink + chew
+        tilt: if over || happy || refusing || catching { 0.0 } else { 0.035 * curious }, scale: 1.0
+    }
+    head.twin(HEAD, fur, 3)
+    // It has turned its back on you.
+    if over {
+        head.line(-10.0, 38.0, 0.0, 42.0, 2, playdate.BLACK)
+        head.line(10.0, 38.0, 0.0, 42.0, 2, playdate.BLACK)
+        return
+    }
+
+    for side in 0..2 {
+        let s: f32 = if side == 0 { -1.0 } else { 1.0 }
+        head.blob([s * 33.0, -56.0, s * 39.0, -36.0, s * 27.0, -40.0], playdate.WHITE, 1)
+    }
+    // Everything on the face moves with the gaze, what's nearer more.
+    let look = if refusing { 1.0 } else { gaze }
+    let face = Pose { x: head.x + look * 5.0, y: head.y, ..head }
+    let puff = 2.0 * chew
+    face.twin([
+        0.0, 1.0, 9.0, 3.0, 17.0, 11.0, 32.0, 7.0, 46.0 + puff, 12.0
+        47.0 + puff, 25.0, 38.0, 33.0, 22.0, 41.0, 0.0, 43.0
+    ], playdate.WHITE, 0)
+    for side in 0..2 {
+        let s: f32 = if side == 0 { -1.0 } else { 1.0 }
+        let brow: f32 = if sad { -15.0 } else { -17.0 }
+        face.disc(s * 15.0, brow, 5.0, playdate.WHITE)
+        let x = s * 20.0
+        if happy {
+            // ^ ^
+            face.line(x - 6.0, 1.0, x, -5.0, 3, playdate.BLACK)
+            face.line(x, -5.0, x + 6.0, 1.0, 3, playdate.BLACK)
+        } else if refusing {
+            // Not even looking.
+            face.line(x - 6.0, -2.0, x + 6.0, -2.0, 3, playdate.BLACK)
+        } else if wave(time * 0.23) > 0.985 {
+            face.line(x - 5.0, -1.0, x + 5.0, -1.0, 2, playdate.BLACK)
+        } else {
+            face.disc(x, -2.0, 6.0, playdate.BLACK)
+            face.disc(x + look * 2.5 - 1.0, -4.0, 2.0, playdate.WHITE)
+            if sad { face.line(x - s * 8.0, -9.0, x + s * 7.0, -5.0, 3, playdate.BLACK) }
+        }
+    }
+    let muzzle = Pose { x: face.x + look * 3.0, ..face }
+    if catching || w.feast > 0 && !eating {
+        muzzle.twin([0.0, 20.0, 10.0, 21.0, 9.0, 32.0, 0.0, 38.0], playdate.BLACK, 0)
+        muzzle.twin([0.0, 29.0, 5.0, 30.0, 4.0, 35.0, 0.0, 37.0], playdate.Color.shade(12), 0)
+    } else {
+        let corner: f32 = if refusing || sad { 28.0 } else { 23.0 }
+        let lip = 25.0 + chew
+        muzzle.line(0.0, 16.0, 0.0, lip - 2.0, 2, playdate.BLACK)
+        for side in 0..2 {
+            let s: f32 = if side == 0 { -1.0 } else { 1.0 }
+            muzzle.line(0.0, lip - 2.0, s * 6.0, lip + 1.0, 2, playdate.BLACK)
+            muzzle.line(s * 6.0, lip + 1.0, s * 13.0, corner, 2, playdate.BLACK)
+        }
+    }
+    muzzle.twin([0.0, 9.0, 6.0, 9.0, 8.0, 13.0, 4.0, 17.0, 0.0, 19.0], playdate.BLACK, 0)
+    muzzle.disc(-3.0, 12.0, 1.0, playdate.WHITE)
+}
+
+fn World.draw_counter(w: World) needs { playdate.Graphics } {
+    if w.mode != Mode.Over {
+        for x in [166i32, 210] {
+            playdate.Graphics.fill_round_rect(x, 148, 25, 20, 9, playdate.BLACK)
+            playdate.Graphics.fill_round_rect(x + 2, 150, 21, 18, 7, playdate.WHITE)
+            stroke(x + 9, 156, x + 9, 162, 1, playdate.BLACK)
+            stroke(x + 15, 156, x + 15, 162, 1, playdate.BLACK)
+        }
+    }
+    rect(0, 162, 400, 9, playdate.WHITE)
+    stroke(0, 162, 400, 162, 2, playdate.BLACK)
+    rect(0, 170, 400, 44, playdate.Color.shade(4))
+    rect(0, 170, 400, 3, playdate.BLACK)
+    // Links of the belt, half a dish apart.
+    let half = w.belt * 2.0
+    let part = half - std.f32.floor(half)
+    for i in 0..14 {
+        let x = px(MIDDLE + (i.to_f32() - 6.5 - part) * SPACING / 2.0)
+        stroke(x + 4, 173, x - 4, 213, 2, playdate.BLACK)
+    }
+    rect(0, 213, 400, 27, playdate.WHITE)
+    rect(0, 213, 400, 3, playdate.BLACK)
+    stroke(0, 219, 400, 219, 1, playdate.BLACK)
+    for i in 0..DISHES {
+        let d = w.offset(i)
+        if d < -4.0 || d > 4.0 { continue }
+        let x = MIDDLE + d * SPACING
+        let left = px(x) - 25
+        playdate.Graphics.fill_ellipse(left, 189, 50, 20, 0.0, 0.0, playdate.BLACK)
+        playdate.Graphics.fill_ellipse(left + 2, 190, 46, 15, 0.0, 0.0, playdate.WHITE)
+        playdate.Graphics.draw_ellipse(left + 8, 193, 34, 9, 1, 0.0, 0.0, playdate.BLACK)
+        w.dishes[i].draw(Pose { x, y: 186.0, tilt: 0.0, scale: 1.0 })
+    }
+    // Where to put what the shiba wants.
+    let points: [i32; 6] = [200, 217, 192, 227, 208, 227]
+    playdate.Graphics.fill_polygon(points, playdate.BLACK, .NonZero)
+}
+
+/// The dish in the air, and hearts when it lands.
+fn World.draw_flight(w: World) needs { playdate.Graphics } {
+    if w.act != Act.Eating || w.mode != Mode.Playing { return }
+    let t = w.act_steps.to_f32() / FLIGHT.to_f32()
+    if t < 1.0 {
+        let y = 186.0 - 70.0 * t - 40.0 * t * (1.0 - t)
+        let x = MIDDLE + w.passed_from * SPACING * (1.0 - t)
+        w.passed.draw(Pose { x, y, tilt: t * 0.5, scale: 1.0 - 0.5 * t })
+        return
+    }
+    let rise = (w.act_steps - FLIGHT).to_f32()
+    if rise > 32.0 { return }
+    draw_heart(134.0 + 4.0 * wave(rise * 0.03), 80.0 - rise, 1.0)
+    draw_heart(262.0 - 4.0 * wave(rise * 0.03), 66.0 - rise, 0.7)
+}
+
+/// What the shiba is thinking of.
+fn World.draw_bubble(w: World, kit: Kit) needs { playdate.Graphics } {
+    playdate.fill_circle(270, 88, 4, playdate.BLACK)
+    playdate.fill_circle(270, 88, 2, playdate.WHITE)
+    playdate.fill_circle(280, 78, 6, playdate.BLACK)
+    playdate.fill_circle(280, 78, 4, playdate.WHITE)
+    if w.feast > 0 {
+        panel(284, 32, 108, 46, 16)
+        let _ = kit.text("Anything!", 338, 39, .Center, false)
+        let width = w.feast * 80 / FEAST
+        rect(298, 60, 80, 8, playdate.BLACK)
+        rect(300, 62, std.num.max(width - 4, 0), 4, playdate.WHITE)
+        return
+    }
+    let count = w.wish_count.to_i32()
+    let width = 16 + count * 36
+    let left = std.num.min(338 - width / 2, 394 - width)
+    panel(left, 32, width, 48, 18)
+    for i in 0..w.wish_count {
+        let x = left + 26 + i.to_i32() * 36
+        // The ones still to come bob.
+        let y: f32 = if !w.granted[i] { 56.0 + 2.0 * wave(w.mode_steps.to_f32() * 0.02) } else { 56.0 }
+        w.wishes[i].draw(Pose { x: x.to_f32(), y, tilt: 0.0, scale: 0.9 })
+        if w.granted[i] {
+            stroke(x - 11, 58, x - 3, 66, 5, playdate.WHITE)
+            stroke(x - 3, 66, x + 12, 46, 5, playdate.WHITE)
+            stroke(x - 11, 58, x - 3, 66, 3, playdate.BLACK)
+            stroke(x - 3, 66, x + 12, 46, 3, playdate.BLACK)
+        }
+    }
+}
+
+fn World.draw_hud(w: World, kit: Kit) needs { playdate.Graphics } {
+    rect(0, 0, 400, 24, playdate.BLACK)
+    let _ = playdate.Graphics.set_draw_mode(.FillWhite)
+    let score = Line.new()
+    score.add_number(w.score)
+    let width = kit.text(score.view(), 8, 4, .Left, false)
+    if w.multiplier() > 1 {
+        let times = Line.new()
+        times.add("x")
+        times.add_number(w.multiplier())
+        let _ = kit.text(times.view(), 18 + width, 4, .Left, false)
+    }
+    let _ = playdate.Graphics.set_draw_mode(.Copy)
+    // Treats until the next feast.
+    for i in 0..APPETITE {
+        let x = 151 + i * 14
+        playdate.fill_circle(x, 12, 5, playdate.WHITE)
+        if i >= w.appetite && w.feast == 0 { playdate.fill_circle(x, 12, 3, playdate.BLACK) }
+    }
+    // The mood, which blinks when it's low.
+    let shown = w.mood > 0.3 || w.mode_steps / 8 % 2 == 0
+    playdate.Graphics.fill_round_rect(290, 6, 102, 12, 5, playdate.WHITE)
+    playdate.Graphics.fill_round_rect(292, 8, 98, 8, 3, playdate.BLACK)
+    if shown { playdate.Graphics.fill_round_rect(293, 9, px(96.0 * w.mood), 6, 2, playdate.WHITE) }
+}
+
+/// Says how to play, until the player has.
+fn World.draw_hint(w: World, kit: Kit, docked: bool) needs { playdate.Graphics } {
+    if w.fed > 1 || w.mode != Mode.Playing { return }
+    let near = w.wanted_offset() ?? 1.0
+    let hint = if near < REACH && near > -REACH { "Press A to pass it" }
+        else if docked { "Move the belt: left, right" }
+        else { "Crank to move the belt" }
+    let _ = kit.text(hint, 214, 221, .Left, false)
+}
+
+fn World.draw_result(w: World, kit: Kit) needs { playdate.Graphics } {
+    if w.mode != Mode.Over || w.mode_steps < 40 { return }
+    panel(6, 88, 130, 74, 10)
+    let score = Line.new()
+    score.add_number(w.score)
+    let _ = kit.text(score.view(), 71, 94, .Center, true)
+    let best = Line.new()
+    if w.score > 0 && w.score == kit.best { best.add("New best!") } else {
+        best.add("Best ")
+        best.add_number(kit.best)
+    }
+    let _ = kit.text(best.view(), 71, 124, .Center, false)
+    let fed = Line.new()
+    fed.add_number(w.fed)
+    fed.add(if w.fed == 1 { " treat eaten" } else { " treats eaten" })
+    let _ = kit.text(fed.view(), 71, 141, .Center, false)
+    panel(284, 40, 104, 40, 14)
+    let _ = kit.text("Hmph.", 336, 51, .Center, false)
+    let _ = kit.text("A to make up", 214, 221, .Left, false)
+}
+
+fn draw_title(kit: Kit) needs { playdate.Graphics } {
+    // A curtain over the door, with a wide strip for the name.
+    rect(0, 0, 400, 5, playdate.BLACK)
+    playdate.Graphics.fill_round_rect(1, -10, 78, 44, 4, playdate.BLACK)
+    playdate.Graphics.fill_round_rect(81, -10, 238, 44, 4, playdate.BLACK)
+    playdate.Graphics.fill_round_rect(321, -10, 78, 44, 4, playdate.BLACK)
+    let _ = playdate.Graphics.set_draw_mode(.FillWhite)
+    let _ = kit.text("Conveyor Bork", 200, 2, .Center, true)
+    let _ = playdate.Graphics.set_draw_mode(.Copy)
+    panel(278, 66, 116, 56, 12)
+    let _ = kit.text("A to start", 336, 74, .Center, false)
+    let best = Line.new()
+    best.add("Best ")
+    best.add_number(kit.best)
+    let _ = kit.text(best.view(), 336, 94, .Center, false)
+    let _ = kit.text("Chocolate and onions", 186, 221, .Right, false)
+    let _ = kit.text("are bad for dogs!", 214, 221, .Left, false)
+}
+
+pub fn World.draw(w: World, kit: Kit, time: f32, docked: bool) needs { playdate.Graphics } {
+    // The eyes follow the dish that the shiba wants.
+    let gaze = if w.mode == Mode.Title { wave(time * 0.1) } else {
+        std.f32.clamp((w.wanted_offset() ?? 0.0) * 0.5, -1.0, 1.0)
+    }
+    w.draw_shop(time)
+    w.draw_shiba(time, gaze)
+    w.draw_counter()
+    w.draw_flight()
+    if w.mode == Mode.Title {
+        draw_title(kit)
+        return
+    }
+    w.draw_hud(kit)
+    if w.mode == Mode.Playing { w.draw_bubble(kit) }
+    w.draw_hint(kit, docked)
+    w.draw_result(kit)
+}

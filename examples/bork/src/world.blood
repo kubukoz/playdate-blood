@@ -1,0 +1,280 @@
+namespace bork
+
+/// The game advances in steps of a fiftieth of a second, so a run depends only on its seed and inputs.
+pub const STEP_SECONDS: f32 = 0.02
+/// Dishes on the belt, which goes round in a loop.
+pub const DISHES: u64 = 12
+const LOOP: f32 = 12.0
+/// Dishes this many places from the shiba are off the screen, where the kitchen refills them.
+const HIDDEN: f32 = 3.8
+/// How near to the shiba a dish has to be to pass it: half a place, so there's no gap between two dishes.
+const REACH: f32 = 0.5
+/// Treats in a row that start a feast, and how long one lasts.
+pub const APPETITE: i32 = 8
+pub const FEAST: i32 = 300
+/// How long a dish flies, and how long the shiba then chews or sulks.
+pub const FLIGHT: i32 = 12
+pub const CHEWING: i32 = 45
+pub const REFUSING: i32 = 45
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Food { Nothing, Onigiri, Bone, Fish, Watermelon, Carrot, Steak, Chocolate, Onion }
+
+const TREATS: [Food; 6] = [Food.Onigiri, Food.Bone, Food.Fish, Food.Watermelon, Food.Carrot, Food.Steak]
+
+pub fn Food.is_bad(f: Food) -> bool { f == Food.Chocolate || f == Food.Onion }
+pub fn Food.is_treat(f: Food) -> bool { f != Food.Nothing && !f.is_bad() }
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Mode { Title, Playing, Over }
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Act { Waiting, Eating, Refusing }
+
+@derive(Copy)
+pub struct Input {
+    /// How many places the crank moves the belt; dishes go right when it's positive.
+    pub turn: f32
+    /// The same from the D-pad: -1, 0 or 1.
+    pub run: f32
+    /// Whether the button was just pressed.
+    pub pass: bool
+}
+
+/// What happened in a step, for the sounds.
+@repr(C) @derive(Copy)
+pub struct Events {
+    pub ticked: bool
+    pub passed: bool
+    pub ate: bool
+    pub refused: bool
+    pub feast: bool
+    pub over: bool
+}
+
+pub const QUIET: Events = Events {
+    ticked: false, passed: false, ate: false, refused: false, feast: false, over: false
+}
+
+@repr(C) @derive(Copy)
+pub struct World {
+    pub mode: Mode
+    pub mode_steps: i32
+    pub seed: u32
+    pub dishes: [Food; 12]
+    /// The place on the belt in front of the shiba, from 0 to 12.
+    pub belt: f32
+    /// Which way the D-pad last moved it, or 0 if the crank did.
+    pub heading: f32
+    /// What the shiba wants, in any order, and which of it has come.
+    pub wishes: [Food; 3]
+    pub wish_count: u64
+    pub granted: [bool; 3]
+    /// From 0, when the shiba gives up on you, to 1.
+    pub mood: f32
+    pub fed: i32
+    pub streak: i32
+    pub score: i32
+    /// Treats towards the next feast, and steps left in this one.
+    pub appetite: i32
+    pub feast: i32
+    pub act: Act
+    pub act_steps: i32
+    /// The dish that was passed last, and how far to the right of the shiba it was.
+    pub passed: Food
+    pub passed_from: f32
+    pub events: Events
+}
+
+pub fn World.new(seed: u32, mode: Mode) -> World {
+    let w = World {
+        mode, mode_steps: 0, seed, dishes: [Food.Nothing; 12], belt: 0.0, heading: 0.0
+        wishes: [Food.Nothing; 3], wish_count: 0, granted: [false; 3]
+        mood: 0.8, fed: 0, streak: 0, score: 0, appetite: 0, feast: 0
+        act: Act.Waiting, act_steps: 1000, passed: Food.Nothing, passed_from: 0.0, events: QUIET
+    }
+    for i in 0..DISHES { w.cook(i) }
+    w.make_wish()
+    w
+}
+
+/// A random number below `n`.
+@overflow(wrap)
+fn World.random(mut w: World, n: u32) -> u32 {
+    w.seed = w.seed * 1664525 + 1013904223
+    w.seed / 65536 % n
+}
+
+/// Fills a place on the belt. At most three hold something a dog can't eat, so there's always a treat.
+fn World.cook(mut w: World, i: u64) {
+    let bad: u32 = 0
+    for k in 0..DISHES { if w.dishes[k].is_bad() { bad += 1 } }
+    w.dishes[i] = if bad < 3 && w.random(4) == 0 {
+        if w.random(2) == 0 { Food.Chocolate } else { Food.Onion }
+    } else { TREATS[w.random(6).to_u64()] }
+}
+
+/// How many places dish `i` is to the right of the shiba, from -6 to 6.
+pub fn World.offset(w: World, i: u64) -> f32 {
+    let d = i.to_f32() - w.belt
+    d - std.f32.floor((d + LOOP / 2.0) / LOOP) * LOOP
+}
+
+fn size(x: f32) -> f32 { std.f32.max(x, -x) }
+
+/// The dish in front of the shiba.
+pub fn World.front(w: World) -> Option<u64> {
+    for i in 0..DISHES {
+        if size(w.offset(i)) <= REACH && w.dishes[i] != Food.Nothing { return .Some(i) }
+    }
+    .None
+}
+
+/// The wish that `food` would grant, unless it's a feast.
+pub fn World.wish_for(w: World, food: Food) -> Option<u64> {
+    for i in 0..w.wish_count {
+        if !w.granted[i] && w.wishes[i] == food { return .Some(i) }
+    }
+    .None
+}
+
+fn World.all_granted(w: World) -> bool {
+    for i in 0..w.wish_count { if !w.granted[i] { return false } }
+    true
+}
+
+/// Asks for things that are on the belt, each on its own dish.
+fn World.make_wish(mut w: World) {
+    let most: u32 = if w.fed < 6 { 1 } else if w.fed < 18 { 2 } else { 3 }
+    let count = w.random(most).to_u64() + 1
+    let used: [bool; 12] = [false; 12]
+    w.granted = [false; 3]
+    w.wish_count = 0
+    for _ in 0..40 {
+        if w.wish_count == count { return }
+        let i = w.random(12).to_u64()
+        // What's in front already would be too easy.
+        if used[i] || !w.dishes[i].is_treat() || w.wish_count == 0 && size(w.offset(i)) < 0.6 { continue }
+        used[i] = true
+        w.wishes[w.wish_count] = w.dishes[i]
+        w.wish_count += 1
+    }
+    if w.wish_count > 0 { return }
+    for i in 0..DISHES {
+        if w.dishes[i].is_treat() {
+            w.wishes[0] = w.dishes[i]
+            w.wish_count = 1
+            return
+        }
+    }
+}
+
+/// How many times ten points a treat scores: 1 to 5.
+pub fn World.multiplier(w: World) -> i32 { std.num.min(1 + w.streak / 5, 5) }
+
+/// How much the mood drops in a step.
+fn World.hunger(w: World) -> f32 { std.f32.min(0.045 + 0.0018 * w.fed.to_f32(), 0.2) * STEP_SECONDS }
+
+fn World.move_belt(mut w: World, input: Input) {
+    let before = std.f32.floor(w.belt + 0.5)
+    if input.turn != 0.0 || input.run != 0.0 {
+        w.belt -= input.turn + input.run * 0.09
+        w.heading = -input.run
+    } else if w.heading != 0.0 {
+        // The crank leaves the belt anywhere, but a tap on the D-pad goes on to the next dish.
+        let target = std.f32.floor(w.belt + 0.42 * w.heading + 0.5)
+        w.belt += (target - w.belt) * 0.25
+    }
+    w.events.ticked = std.f32.floor(w.belt + 0.5) != before
+    w.belt -= std.f32.floor(w.belt / LOOP) * LOOP
+}
+
+fn World.react(mut w: World, act: Act) {
+    w.act = act
+    w.act_steps = 0
+}
+
+fn World.pass(mut w: World) {
+    let .Some(i) = w.front() else { return }
+    let food = w.dishes[i]
+    if food.is_bad() || w.feast == 0 && w.wish_for(food).is_none() {
+        w.mood -= if food.is_bad() { 0.3 } else { 0.15 }
+        w.streak = 0
+        w.appetite = 0
+        w.passed = food
+        w.events.refused = true
+        w.react(Act.Refusing)
+        if w.feast > 0 {
+            w.feast = 0
+            w.make_wish()
+        }
+        return
+    }
+    w.dishes[i] = Food.Nothing
+    w.passed = food
+    w.passed_from = w.offset(i)
+    w.events.passed = true
+    w.react(Act.Eating)
+    w.score += 10 * w.multiplier()
+    w.fed += 1
+    w.streak += 1
+    w.mood = std.f32.min(w.mood + 0.22, 1.0)
+    if w.feast > 0 { return }
+    if w.wish_for(food) is .Some(k) { w.granted[k] = true }
+    w.appetite += 1
+    if w.appetite >= APPETITE {
+        w.appetite = 0
+        w.feast = FEAST
+        w.events.feast = true
+    } else if w.all_granted() { w.make_wish() }
+}
+
+pub fn World.step(mut w: World, input: Input) {
+    w.events = QUIET
+    w.mode_steps += 1
+    w.act_steps += 1
+    if w.mode == Mode.Over { return }
+    w.move_belt(input)
+    for i in 0..DISHES {
+        if w.dishes[i] == Food.Nothing && size(w.offset(i)) > HIDDEN { w.cook(i) }
+    }
+    if w.mode != Mode.Playing { return }
+    if w.act == Act.Eating && w.act_steps == FLIGHT { w.events.ate = true }
+    if w.act == Act.Eating && w.act_steps > FLIGHT + CHEWING || w.act == Act.Refusing && w.act_steps > REFUSING {
+        w.act = Act.Waiting
+    }
+    // One dish in the air at a time.
+    let busy = w.act == Act.Eating && w.act_steps < FLIGHT
+    if input.pass && !busy { w.pass() }
+    if w.feast > 0 {
+        w.feast -= 1
+        if w.feast == 0 { w.make_wish() }
+    } else { w.mood -= w.hunger() }
+    if w.mood <= 0.0 {
+        w.mood = 0.0
+        w.mode = Mode.Over
+        w.mode_steps = 0
+        w.events.over = true
+    }
+}
+
+/// How far the nearest dish that the shiba wants is.
+pub fn World.wanted_offset(w: World) -> Option<f32> {
+    let best: f32 = 100.0
+    for i in 0..DISHES {
+        let food = w.dishes[i]
+        let wanted = if w.feast > 0 { food.is_treat() } else { w.wish_for(food).is_some() }
+        if wanted && size(w.offset(i)) < size(best) { best = w.offset(i) }
+    }
+    if best < 100.0 { .Some(best) } else { .None }
+}
+
+/// The autopilot, for the tests and the GIF.
+pub fn World.advise(w: World) -> Input {
+    let still = Input { turn: 0.0, run: 0.0, pass: false }
+    // It takes a moment to look first.
+    if w.act_steps < 20 { return still }
+    let .Some(d) = w.wanted_offset() else { return Input { run: 1.0, ..still } }
+    if size(d) < 0.04 { return Input { pass: true, ..still } }
+    Input { turn: std.f32.clamp(-d * 0.25, -0.1, 0.1), ..still }
+}
