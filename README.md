@@ -171,7 +171,7 @@ pub fn on_menu(context: u32) needs { playdate.Memory } { playdate.Memory.set_glo
 let _ = playdate.System.add_menu_item("Restart", .Some(Callbacks.on_menu()), 0)
 ```
 
-A callback doesn't get your `Game`. It gets the `u32` you registered it with, and can leave a note for the next `update` in one of 64 `playdate.Memory` globals. Copy its type from `api.blood` exactly, since Blood doesn't check the function against it. Pointers have to stay bare `MutPtr`s; `playdate.Sprite.from_ptr` and its siblings turn them into handles.
+A callback doesn't get your `Game`. It gets the `u32` you registered it with, and can leave a note for the next `update` in one of 64 `playdate.Memory` globals. Copy its type from `api.blood`; Blood refuses a function that doesn't match it. Pointers have to stay bare `MutPtr`s; `playdate.Sprite.from_ptr` and its siblings turn them into handles.
 
 [`examples/selftest`](examples/selftest) has working callbacks of most kinds.
 
@@ -258,7 +258,7 @@ This relies on what Blood 0.0.22 happens to emit, so another version may need ch
 
 [`gen_bindings.py`](playdate/tools/gen_bindings.py) reads the SDK's headers and writes `api.blood` and the C functions behind it. Functions it can't work out are written by hand in [`extra.c`](playdate/c/extra.c). For a new SDK, run it again: it stops at any function or constant that is neither bound nor listed as left out.
 
-Handles are 64-bit even on the console, because Blood 0.0.19 [couldn't lay out a 32-bit pointer in a C struct](https://github.com/anomalyco/blood/issues/654). Blood 0.0.22 can, but the handles haven't changed.
+Handles are 64-bit numbers even on the console, and not pointers, because a game keeps them in its `Game`. C hands that to `start` and `update` as `mut`, and Blood 0.0.22 refuses a `mut` struct from C that has pointers in it.
 
 | Path | What's there |
 | --- | --- |
