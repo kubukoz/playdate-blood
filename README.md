@@ -34,7 +34,7 @@ A game can also depend on this repository, without a copy of the library. In its
 ```blood
 deps: [Dep {
     name: "playdate"
-    source: .Git { url: "https://github.com/kubukoz/playdate-blood", tag: "v0.3.2", path: "playdate" }
+    source: .Git { url: "https://github.com/kubukoz/playdate-blood", tag: "v0.4.0", path: "playdate" }
     allow_ffi: true
 }]
 ```
