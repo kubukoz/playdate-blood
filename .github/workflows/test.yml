@@ -19,7 +19,7 @@ jobs:
       - run: blood test
       - name: Build the examples
         run: |
-          for e in bloodstream selftest network; do
+          for e in bloodstream bork network platelet selftest; do
             (cd examples/$e && ../../playdate/build.sh device)
           done
       - name: Build a new game

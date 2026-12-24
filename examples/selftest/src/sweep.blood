@@ -194,6 +194,7 @@ fn Game.sweep_sprites(mut g: Game) needs { playdate.Api, Callbacks } {
     playdate.Sprites.set_draw_mode(s, .Inverted)
     playdate.Sprites.set_opaque(s, true)
     playdate.Sprites.mark_dirty(s)
+    playdate.Sprites.mark_dirty_rect(s, playdate.Rect { x: 1.0, y: 1.0, width: 2.0, height: 2.0 })
     playdate.Sprites.set_ignores_draw_offset(s, true)
     playdate.Sprites.set_stencil_pattern(s, [1, 2, 3, 4, 5, 6, 7, 8])
     playdate.Sprites.set_stencil_image(s, image, true)
@@ -225,7 +226,7 @@ fn Game.sweep_sprites(mut g: Game) needs { playdate.Api, Callbacks } {
     let b = new_box(15.0, 205.0, 2)
     let found: [playdate.Sprite; 4] = [playdate.Sprite.none(); 4]
     g.check("overlapping", playdate.Sprites.overlapping(a, mut found) == 1 && found[0] == b)
-    // Not `all_overlapping`: the SDK 3.0.3 crashes in it unless the game uses Lua.
+    // Not `all_overlapping`: SDK 3.1.2 crashes in it unless the game uses Lua.
     g.check("query in a rectangle", playdate.Sprites.in_rect(0.0, 190.0, 100.0, 50.0, mut found) == 2)
     g.check("query sprites along a line", playdate.Sprites.along_line(0.0, 207.0, 100.0, 207.0, mut found) == 2)
     playdate.Sprites.remove_all()
@@ -250,6 +251,11 @@ fn Game.sweep_players(mut g: Game) needs { playdate.Api, Callbacks } {
     playdate.SamplePlayers.set_rate(p, 0.5)
     g.check("sample player rate", near(playdate.SamplePlayers.rate(p), 0.5))
     g.check("sample player length", near(playdate.SamplePlayers.length(p), 0.032))
+    let wobble = playdate.Lfos.new(.SampleAndHold)
+    playdate.Lfos.set_random_seed(wobble, 7)
+    playdate.SamplePlayers.set_rate_modulator(p, wobble.value())
+    g.check("sample player rate modulator", playdate.SamplePlayers.rate_modulator(p) == wobble.value())
+    playdate.SamplePlayers.set_rate_modulator(p, playdate.SignalValue.none())
     playdate.SamplePlayers.set_offset(p, 0.0)
     let _ = playdate.SamplePlayers.offset(p)
     playdate.SamplePlayers.set_play_range(p, 0, 200)
@@ -273,9 +279,13 @@ fn Game.sweep_players(mut g: Game) needs { playdate.Api, Callbacks } {
     playdate.FilePlayers.set_buffer_length(f, 0.5)
     playdate.FilePlayers.set_rate(f, 1.5)
     g.check("file player rate", near(playdate.FilePlayers.rate(f), 1.5))
+    playdate.FilePlayers.set_rate_modulator(f, wobble.value())
+    g.check("file player rate modulator", playdate.FilePlayers.rate_modulator(f) == wobble.value())
+    playdate.FilePlayers.set_rate_modulator(f, playdate.SignalValue.none())
     playdate.FilePlayers.set_stop_on_underrun(f, true)
     g.check("file player underrun", !playdate.FilePlayers.did_underrun(f))
     playdate.FilePlayers.free(f)
+    playdate.Lfos.free(wobble)
 }
 
 fn Game.sweep_synths(mut g: Game) needs { playdate.Api, Callbacks } {
@@ -379,6 +389,12 @@ fn Game.sweep_effects(mut g: Game) needs { playdate.Api, Callbacks } {
     playdate.BitCrushers.set_amount_modulator(crush, m)
     playdate.BitCrushers.set_undersample_modulator(crush, m)
     g.check("bit crusher", playdate.BitCrushers.amount_modulator(crush) == m && playdate.BitCrushers.undersample_modulator(crush) == m)
+    playdate.BitCrushers.set_exponential(crush, true)
+    playdate.BitCrushers.set_depth(crush, 0.5)
+    playdate.BitCrushers.set_downsampling(crush, 0.5)
+    playdate.BitCrushers.set_depth_modulator(crush, m)
+    playdate.BitCrushers.set_downsampling_modulator(crush, m)
+    g.check("bit crusher depth", playdate.BitCrushers.depth_modulator(crush) == m && playdate.BitCrushers.downsampling_modulator(crush) == m)
     let ring = playdate.RingModulators.new()
     playdate.RingModulators.set_frequency(ring, 100.0)
     playdate.RingModulators.set_frequency_modulator(ring, m)
@@ -412,6 +428,7 @@ fn Game.sweep_effects(mut g: Game) needs { playdate.Api, Callbacks } {
     playdate.Channels.set_pan_modulator(c, m)
     g.check("channel modulators", playdate.Channels.volume_modulator(c) == m && playdate.Channels.pan_modulator(c) == m)
     g.check("channel levels", !playdate.Channels.dry_level_signal(c).is_none() && !playdate.Channels.wet_level_signal(c).is_none())
+    g.check("channel as a source", !playdate.Channels.output_as_source(c).is_none())
     g.check("channel removal", playdate.Sound.remove_channel(c))
     playdate.Channels.free(c)
     playdate.DelayLines.free_tap(tap)

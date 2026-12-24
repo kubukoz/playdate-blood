@@ -112,6 +112,9 @@ fn Game.graphics(mut g: Game) needs { playdate.Api } {
     let advance: i32 = 0
     let a = playdate.Graphics.page_glyph(page, 65, mut glyph, mut advance)
     g.check("glyph", !a.is_none() && !glyph.is_none() && advance > 0)
+    let same = playdate.Bitmap.none()
+    let width: i32 = 0
+    g.check("glyph without its page", !playdate.Graphics.font_glyph(font, 65, mut same, mut width).is_none() && !same.is_none() && width == advance)
 }
 
 fn Game.bitmaps(mut g: Game) needs { playdate.Api } {
@@ -164,7 +167,15 @@ fn Game.system(mut g: Game) needs { playdate.Api, Callbacks } {
     g.check("epoch", playdate.System.seconds_since_epoch(mut ms) > 800000000 && ms < 1000)
     let info = playdate.SystemInfo.zero()
     playdate.System.system_info(mut info)
-    g.check("system info", info.os_version >= 20000 && info.language == playdate.System.language())
+    g.check("system info", info.os_version >= 30100 && info.language == playdate.System.language())
+    g.check("the SDK's version", info.pdx_version >= 30100)
+    // Twice, since the second call frees what the first one got.
+    let hello = playdate.System.localized_text("greeting", .English) ?? ""
+    g.check("localized text", hello == "Hello from Blood" && (playdate.System.localized_text("farewell", .English) ?? "") == "Bye")
+    g.check("localized text kept", hello == "Hello from Blood" && playdate.System.localized_text("missing", .English) is .None)
+    let volume = playdate.System.volume()
+    g.check("system volume", volume >= 0.0 && volume <= 1.0)
+    g.check("power status", playdate.System.power_status().bits < 8)
     let crank = playdate.System.crank_angle()
     g.check("crank angle", crank >= 0.0 && crank <= 360.0)
     let battery = playdate.System.battery_percentage()

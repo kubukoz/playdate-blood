@@ -100,6 +100,16 @@ void pdb_system_system_info(pdb_SystemInfo* out) {
 	const struct PDInfo* info = pd->system->getSystemInfo();
 	out->os_version = info->osversion;
 	out->language = (uint32_t)info->language;
+	out->pdx_version = info->pdxversion;
+}
+
+const char* pdb_system_localized_text(const uint8_t* key, size_t key_len, uint32_t language) {
+	PDB_CSTR(key);
+	// Blood copies the text, and the SDK leaves freeing it to us, which the next call does.
+	static char* text;
+	release(text);
+	text = pd->system->getLocalizedText(key_z.s, (PDLanguage)language);
+	return text;
 }
 
 const char* pdb_system_load_error(void) { return pdb_load_error; }
@@ -278,9 +288,18 @@ uint64_t pdb_graphics_page_glyph(uint64_t page, uint32_t character, uint64_t* bi
 	return HANDLE(glyph);
 }
 
+uint64_t pdb_graphics_font_glyph(uint64_t font, uint32_t character, uint64_t* bitmap, int32_t* advance) {
+	LCDBitmap* b = NULL;
+	int a = 0;
+	LCDFontGlyph* glyph = pd->graphics->getFontGlyph(PTR(LCDFont, font), character, &b, &a);
+	*bitmap = HANDLE(b);
+	*advance = a;
+	return HANDLE(glyph);
+}
+
 uint64_t pdb_graphics_make_font_from_data(const uint8_t* data, size_t data_len, bool wide) {
 	LCDFontData* copy = keep(data, data_len);
-	return copy == NULL ? 0 : HANDLE(pd->graphics->makeFontFromData(copy, wide));
+	return copy == NULL ? 0 : HANDLE(pd->graphics->makeFontFromData(copy, wide, (int)data_len));
 }
 
 uint64_t pdb_graphics_debug_bitmap(void) {
@@ -671,6 +690,7 @@ void pdb_scoreboards_read_score(void* score, pdb_Score* out) {
 	*out = (pdb_Score){s->rank, s->value};
 }
 const char* pdb_scoreboards_score_player(void* score) { return ((PDScore*)score)->player; }
+const char* pdb_scoreboards_score_board(void* score) { return ((PDScore*)score)->boardID; }
 
 void pdb_scoreboards_scores_info(void* scores, pdb_ScoresInfo* out) {
 	PDScoresList* s = scores;
@@ -679,7 +699,7 @@ void pdb_scoreboards_scores_info(void* scores, pdb_ScoresInfo* out) {
 const char* pdb_scoreboards_scores_board(void* scores) { return ((PDScoresList*)scores)->boardID; }
 void pdb_scoreboards_scores_at(void* scores, uint32_t index, pdb_Score* out) {
 	PDScoresList* s = scores;
-	if (index < s->count) pdb_scoreboards_read_score(&s->scores[index], out);
+	if (index < s->count) *out = (pdb_Score){s->scores[index].rank, s->scores[index].value};
 }
 const char* pdb_scoreboards_scores_player_at(void* scores, uint32_t index) {
 	PDScoresList* s = scores;

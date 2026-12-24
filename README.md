@@ -11,7 +11,7 @@ That's **[Bloodstream](examples/bloodstream)**, which runs on a real Playdate an
 You need:
 
 - Blood 0.0.19
-- the [Playdate SDK](https://play.date/dev/) 3.0.3
+- the [Playdate SDK](https://play.date/dev/) 3.1.2
 - Clang 20 or newer with the ARM backend; Apple's works
 - for the device, `arm-none-eabi-gcc`
 - an Apple silicon Mac
@@ -25,7 +25,7 @@ open MyGame.pdx               # in Playdate Simulator
 ../playdate/install.sh        # on a Playdate, connected over USB and unlocked
 ```
 
-`new.sh` makes a workspace holding your game and its own copy of the library, so nothing changes under you. `install.sh run` starts the game on the console too; **Device → Upload Game to Device** in the Simulator also installs it. The scripts find the SDK through `PLAYDATE_SDK_PATH` or `~/.Playdate/config`.
+`new.sh` makes a workspace holding your game and its own copy of the library, so nothing changes under you. `install.sh run` starts the game on the console too; **Device → Upload Game to Device** in the Simulator also installs it. Functions that are new in SDK 3.1 need Playdate OS 3.1 or newer. The scripts find the SDK through `PLAYDATE_SDK_PATH` or `~/.Playdate/config`.
 
 ### Or use Git
 
@@ -190,7 +190,7 @@ A game with a `main.lua` in `Source` can call Blood functions registered with `p
 
 Run the first two after changing the library, or updating Blood or the SDK. The device run takes about 40 seconds. It installs a test game, runs it, and removes it and its data again.
 
-[`examples/selftest`](examples/selftest) makes 156 checks and calls 438 of the 613 C functions behind the bindings. All of them pass in the Simulator and on a Playdate. `examples/selftest/coverage.py -v` lists what isn't called.
+[`examples/selftest`](examples/selftest) makes 166 checks and calls 456 of the 635 C functions behind the bindings. All of them pass in the Simulator and on a Playdate. `examples/selftest/coverage.py -v` lists what isn't called.
 
 The rest compile against the SDK's headers for both targets. Apart from networking, below, these are the big groups that no test runs:
 
@@ -226,10 +226,10 @@ Smaller things about the SDK's functions:
 
 ### SDK surprises
 
-The tests found some surprises in SDK 3.0.3 itself:
+The tests found some surprises in the SDK itself. The ones in the Simulator are still there in 3.1.2:
 
 - `Sprites.all_overlapping` crashes the Simulator in a game without Lua.
-- `Sprites.clear_stencil` makes the Simulator stop the game. So does `Sprites.clear_clip_rects_in_range` when no sprites have been added.
+- `Sprites.clear_stencil` makes the Simulator stop the game.
 - On a Playdate, `System.delay` can return at once if a file was just written. Check the clock if the wait matters.
 - Drawing a sprite after setting its tile map to `TileMap.none()` crashes the Simulator.
 

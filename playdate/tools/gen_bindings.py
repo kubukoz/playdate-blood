@@ -112,7 +112,7 @@ WIDEN = {
 
 # C enum -> (Blood enum, {C constant: variant}). Values must count up from 0; C checks it.
 ENUMS = {
-    "PDLanguage": ("Language", "kPDLanguageEnglish=English kPDLanguageJapanese=Japanese kPDLanguageUnknown=Unknown"),
+    "PDLanguage": ("Language", "kPDLanguageEnglish=English kPDLanguageJapanese=Japanese kPDLanguageSystem=System"),
     "accessReply": ("AccessReply", "kAccessAsk=Ask kAccessDeny=Deny kAccessAllow=Allow"),
     "LCDBitmapDrawMode": ("DrawMode", "kDrawModeCopy=Copy kDrawModeWhiteTransparent=WhiteTransparent kDrawModeBlackTransparent=BlackTransparent kDrawModeFillWhite=FillWhite kDrawModeFillBlack=FillBlack kDrawModeXOR=Xor kDrawModeNXOR=Nxor kDrawModeInverted=Inverted"),
     "LCDBitmapFlip": ("Flip", "kBitmapUnflipped=None kBitmapFlippedX=X kBitmapFlippedY=Y kBitmapFlippedXY=XY"),
@@ -142,12 +142,20 @@ ENUMS = {
 CODES = {
     "PDButtons": ("Buttons", "u32", "kButtonLeft=LEFT kButtonRight=RIGHT kButtonUp=UP kButtonDown=DOWN kButtonB=B kButtonA=A"),
     "PDPeripherals": ("Peripherals", "u32", "kNone=NO_PERIPHERALS kAccelerometer=ACCELEROMETER kAllPeripherals=ALL_PERIPHERALS"),
+    "PDPowerStatus": ("PowerStatus", "u32", "kPDPowerStatusCharging=CHARGING kPDPowerStatusUsb=USB_POWER kPDPowerStatusScrews=SCREW_POWER"),
     "FileOptions": ("FileMode", "u32", "kFileRead=READ kFileReadData=READ_DATA kFileWrite=WRITE kFileAppend=APPEND"),
     "PDNetErr": ("NetError", "i32", "NET_OK=NET_OK NET_NO_DEVICE=NET_NO_DEVICE NET_BUSY=NET_BUSY NET_WRITE_ERROR=NET_WRITE_ERROR NET_WRITE_BUSY=NET_WRITE_BUSY NET_WRITE_TIMEOUT=NET_WRITE_TIMEOUT NET_READ_ERROR=NET_READ_ERROR NET_READ_BUSY=NET_READ_BUSY NET_READ_TIMEOUT=NET_READ_TIMEOUT NET_READ_OVERFLOW=NET_READ_OVERFLOW NET_FRAME_ERROR=NET_FRAME_ERROR NET_BAD_RESPONSE=NET_BAD_RESPONSE NET_ERROR_RESPONSE=NET_ERROR_RESPONSE NET_RESET_TIMEOUT=NET_RESET_TIMEOUT NET_BUFFER_TOO_SMALL=NET_BUFFER_TOO_SMALL NET_UNEXPECTED_RESPONSE=NET_UNEXPECTED_RESPONSE NET_NOT_CONNECTED_TO_AP=NET_NOT_CONNECTED_TO_AP NET_NOT_IMPLEMENTED=NET_NOT_IMPLEMENTED NET_CONNECTION_CLOSED=NET_CONNECTION_CLOSED"),
 }
 # What the tests found out, for functions whose own docs don't say.
 ONE_REQUEST = "Make a new connection for each request: a second one on the same connection crashes\n    /// Playdate OS 3.1.2, plain C or not."
+OLD_CRUSHER = "Deprecated: use `set_depth` and `set_downsampling`, which are easier to control."
 NOTES = {
+    "playdate_sound_effect_bitcrusher.setAmount": OLD_CRUSHER,
+    "playdate_sound_effect_bitcrusher.setAmountModulator": OLD_CRUSHER,
+    "playdate_sound_effect_bitcrusher.setUndersampling": OLD_CRUSHER,
+    "playdate_sound_effect_bitcrusher.setUndersampleModulator": OLD_CRUSHER,
+    "playdate_sys.exitToLauncher": "The game gets `Event.Terminate` first.",
+    "playdate_sound.requestMicAccess": "Ask before `set_mic_callback`. The callback is for an answer of `Ask`.",
     "playdate_http.get": ONE_REQUEST,
     "playdate_http.post": ONE_REQUEST,
     "playdate_http.query": ONE_REQUEST,
@@ -158,6 +166,7 @@ NOTES = {
 CODE_DOCS = {
     "Buttons": "A set of buttons.",
     "Peripherals": "A set of sensors.",
+    "PowerStatus": "Where the console's power comes from, and whether it's charging.",
     "FileMode": "How to open a file.",
     "NetError": "`NET_OK`, or what went wrong on the network.",
 }
@@ -175,7 +184,7 @@ OWN_RECORDS = {
     "LineHit": ("Where a line crosses a sprite. `enter` and `exit` run from 0 to 1 along it.", "sprite:Sprite enter:f32 exit:f32 enter_x:f32 enter_y:f32 exit_x:f32 exit_y:f32"),
     "BitmapInfo": ("The size of a bitmap, and where its bytes are. `mask` is 0 without one.", "width:i32 height:i32 row_bytes:i32 has_mask:bool"),
     "SampleInfo": ("What a `Sample` holds.", "format:SoundFormat sample_rate:u32 bytes:u32"),
-    "SystemInfo": ("The console's software.", "os_version:u32 language:Language"),
+    "SystemInfo": ("The console's software.", "os_version:u32 language:Language pdx_version:u32"),
     "Score": ("One line of a scoreboard.", "rank:u32 value:u32"),
     "ScoresInfo": ("What came with a list of scores.", "count:u32 last_updated:u32 player_included:bool limit:u32"),
     "JsonResult": ("What decoding ended with.", "kind:JsonKind integer:i32 number:f32"),
@@ -274,6 +283,7 @@ OMIT = {
     "playdate_sys.vaFormatString": "a C printf; Blood has string interpolation",
     "playdate_sys.parseString": "a C scanf; Blood has `std.num.parse_*`",
     "playdate_graphics.setStencil": DEPRECATED,
+    "playdate_graphics.makeFontFromData_deprecated": DEPRECATED,
     "playdate_sprite.setStencil": DEPRECATED,
     "playdate_sound_synth.setGenerator_deprecated": DEPRECATED,
     "playdate_sound_sequence.getTempo_deprecated": DEPRECATED,
@@ -292,6 +302,7 @@ HAND = {
         ("getLaunchArgs", "What the game was started with, if anything.", "launch_args() -> Option<str>"),
         ("", "The path the game was started from.", "launch_path() -> Option<str>"),
         ("sendMirrorData", "", "send_mirror_data(command: u8, data: [u8]) -> bool"),
+        ("getLocalizedText", "Looks `key` up in the game's `.strings` file for `language`.", "localized_text(key: [u8], language: Language) -> Option<str>"),
         ("getSystemInfo", "", "system_info(mut out: SystemInfo)"),
         ("", "Why the last `load_*` failed.", "load_error() -> Option<str>"),
     ],
@@ -309,6 +320,7 @@ HAND = {
         ("", "Copies bytes out of the frame being drawn: 240 rows of 52.", "read_frame(at: u32, mut out: [u8]) -> u32"),
         ("", "Copies bytes into the frame being drawn. Call `mark_updated_rows` after.", "write_frame(at: u32, data: [u8]) -> u32"),
         ("getPageGlyph", "", "page_glyph(page: FontPage, character: u32, mut bitmap: Bitmap, mut advance: i32) -> FontGlyph"),
+        ("getFontGlyph", "`page_glyph` without the page.", "font_glyph(font: Font, character: u32, mut bitmap: Bitmap, mut advance: i32) -> FontGlyph"),
         ("makeFontFromData", "Copies `data`, which has to outlive the font, and never frees it.", "make_font_from_data(data: [u8], wide: bool) -> Font"),
         ("getDebugBitmap", "Shown over the screen in the Simulator. There is none on the device.", "debug_bitmap() -> Bitmap"),
         ("", "Stores an 8 by 8 pattern: 8 rows of pixels, then 8 rows of mask. Use it as `Color.pattern(slot)`; there are 32 slots.", "set_pattern(slot: u32, rows: [u8])"),
@@ -391,6 +403,7 @@ HAND = {
         ("freeScoresList", "", f"free_scores(scores: {M % 'ScoresData'})"),
         ("", "", f"read_score(score: {M % 'ScoreData'}, mut out: Score)"),
         ("", "", f"score_player(score: {M % 'ScoreData'}) -> Option<str>"),
+        ("", "", f"score_board(score: {M % 'ScoreData'}) -> Option<str>"),
         ("", "", f"scores_info(scores: {M % 'ScoresData'}, mut out: ScoresInfo)"),
         ("", "", f"scores_board(scores: {M % 'ScoresData'}) -> Option<str>"),
         ("", "Line `index`, which `free_scores` frees.", f"scores_at(scores: {M % 'ScoresData'}, index: u32, mut out: Score)"),
@@ -600,7 +613,7 @@ def generate(table, name, ret, params):
             out.append(("", n, "[u8]"))
             pre.append(f"PDB_CSTR({n});")
             # Asking for access to any server, or for no stated purpose, is a NULL.
-            args.append(f"{n}_len ? {n}_z.s : NULL" if name == "requestAccess" else f"{n}_z.s")
+            args.append(f"{n}_len ? {n}_z.s : NULL" if name in ("requestAccess", "requestMicAccess") else f"{n}_z.s")
         elif ctype == "void*" and pname in CONTEXTS:
             out.append(("", "context", "u32"))
             args.append("(void*)(uintptr_t)context")

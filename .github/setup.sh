@@ -14,7 +14,7 @@ blood=https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19
 sdk=https://download.panic.com/playdate_sdk
 if [ "$(uname)" = Darwin ]; then
 	get blood.tar.gz 7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128 $blood-macos-arm64.tar.gz
-	get sdk.zip bdc1a79c47aa3a18908e89d93740007b0a3081b47f60909f077bb6fc4b672112 $sdk/PlaydateSDK-3.0.3.zip
+	get sdk.zip 7828f84b6c5e258f8b6c78648a70052bebffb4d23631a9828601ecdd764f1357 $sdk/PlaydateSDK-3.1.2.zip
 	unzip -qo sdk.zip PlaydateSDK.pkg -d ~/sdk
 	pkgutil --expand-full ~/sdk/PlaydateSDK.pkg ~/sdk/pkg # The installer itself fails on a runner.
 	path=~/sdk/pkg/PlaydateSDK.pkg/Payload/PlaydateSDK
@@ -22,9 +22,9 @@ if [ "$(uname)" = Darwin ]; then
 	echo ShowPerfWarning=0 >"$HOME/Library/Preferences/com.panic.Playdate Simulator.ini"
 else
 	get blood.tar.gz 1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8 $blood-linux-x86_64.tar.gz
-	get sdk.tar.gz 08d2d67bc464f2bf5ce1783d24da9a5a6126b16327a447b0ad4434f16feae8c8 $sdk/Linux/PlaydateSDK-3.0.3.tar.gz
+	get sdk.tar.gz 7e3d912611e82f79007afd2a3a9e68a19c8bfc7025b5f761805f21368470d793 $sdk/Linux/PlaydateSDK-3.1.2.tar.gz
 	tar -xzf sdk.tar.gz -C ~/sdk
-	path=~/sdk/PlaydateSDK-3.0.3
+	path=~/sdk/PlaydateSDK-3.1.2
 	get arm.tar.xz 6cd1bbc1d9ae57312bcd169ae283153a9572bd6a8e4eeae2fedfbc33b115fdbb \
 		https://developer.arm.com/-/media/Files/downloads/gnu/13.2.rel1/binrel/arm-gnu-toolchain-13.2.rel1-x86_64-arm-none-eabi.tar.xz
 	mkdir -p ~/arm
