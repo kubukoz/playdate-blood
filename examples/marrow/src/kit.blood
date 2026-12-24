@@ -1,0 +1,132 @@
+namespace marrow
+
+/// What the game holds on to from the Playdate, and the best run so far.
+@repr(C)
+pub struct Kit {
+    pub small: playdate.Font
+    pub large: playdate.Font
+    /// Two take turns, so that a sound can start while another ends.
+    pub beeps: [playdate.Synth; 2]
+    pub noise: playdate.Synth
+    pub turn: u32
+    /// The deepest floor, and how many turns the quickest way out took, or 0.
+    pub deepest: i32
+    pub quickest: i32
+}
+
+priv fn new_synth(wave: playdate.Waveform, decay: f32, sustain: f32) -> playdate.Synth needs { playdate.Synths } {
+    let s = playdate.Synths.new()
+    playdate.Synths.set_waveform(s, wave)
+    playdate.Synths.set_attack_time(s, 0.003)
+    playdate.Synths.set_decay_time(s, decay)
+    playdate.Synths.set_sustain_level(s, sustain)
+    playdate.Synths.set_release_time(s, 0.05)
+    s
+}
+
+pub fn Kit.new() -> Kit needs { playdate.Api } {
+    let best: [u8; 3] = [0; 3]
+    let _ = playdate.read_file("best", mut best)
+    Kit {
+        small: playdate.Graphics.load_font("/System/Fonts/Roobert-11-Bold.pft")
+        large: playdate.Graphics.load_font("/System/Fonts/Roobert-24-Medium.pft")
+        beeps: [new_synth(.Triangle, 0.12, 0.3), new_synth(.Triangle, 0.12, 0.3)]
+        noise: new_synth(.Noise, 0.12, 0.0)
+        turn: 0, deepest: best[0].to_i32(), quickest: best[1].to_i32() + best[2].to_i32() * 256
+    }
+}
+
+/// Notes how a run ended, if it's a record.
+pub fn Kit.finish(mut k: Kit, w: World) needs { playdate.Files } {
+    k.deepest = std.num.max(k.deepest, w.floor)
+    if w.mode == Mode.Won && (k.quickest == 0 || w.turn < k.quickest) { k.quickest = std.num.min(w.turn, 65535) }
+    // If the disk is full, the game still goes on.
+    let _ = playdate.write_file("best", [k.deepest.to_u8(), (k.quickest % 256).to_u8(), (k.quickest / 256).to_u8()])
+}
+
+fn Kit.beep(mut k: Kit, hz: f32, volume: f32, seconds: f32, delay: f32) needs { playdate.Synths, playdate.Sound } {
+    k.turn ^= 1
+    let when: u32 = if delay > 0.0 { playdate.Sound.time() + (delay * 44100.0).to_u32() } else { 0 }
+    playdate.Synths.play_note(k.beeps[k.turn.to_u64()], hz, volume, seconds, when)
+}
+
+fn Kit.crunch(k: Kit, hz: f32, volume: f32) needs { playdate.Synths } {
+    playdate.Synths.play_note(k.noise, hz, volume, 0.1, 0)
+}
+
+/// What a turn sounds like.
+pub fn Kit.play(mut k: Kit, w: World) needs { playdate.Synths, playdate.Sound } {
+    let e = w.events
+    if e.ate { k.crunch(500.0, 0.2) }
+    if e.struck { k.crunch(1200.0, 0.3) }
+    match w.mode {
+        .Won => {
+            k.beep(523.0, 0.3, 0.15, 0.0)
+            k.beep(784.0, 0.3, 0.4, 0.16)
+        }
+        .Dead => {
+            k.beep(196.0, 0.3, 0.2, 0.0)
+            k.beep(131.0, 0.3, 0.5, 0.2)
+        }
+        .Playing => {
+            if e.descended {
+                k.beep(392.0, 0.3, 0.12, 0.0)
+                k.beep(262.0, 0.3, 0.25, 0.12)
+            } else if e.hurt {
+                k.crunch(300.0, 0.5)
+                k.beep(147.0, 0.35, 0.12, 0.0)
+            } else if e.killed {
+                k.beep(440.0, 0.25, 0.06, 0.0)
+                k.beep(660.0, 0.25, 0.08, 0.06)
+            } else if e.healed || e.found {
+                k.beep(660.0, 0.25, 0.06, 0.0)
+                k.beep(880.0, 0.25, 0.12, 0.07)
+            } else if !e.struck {
+                k.beep(110.0, 0.12, 0.03, 0.0)
+            }
+        }
+    }
+}
+
+/// A tick for each turn that the crank goes by, lower the further back it is.
+pub fn Kit.tick(mut k: Kit, back: i32) needs { playdate.Synths, playdate.Sound } {
+    k.beep(std.f32.max(880.0 - back.to_f32() * 25.0, 220.0), 0.15, 0.03, 0.0)
+}
+
+/// Draws text that starts at `x`, is centred on it, or ends there.
+pub fn Kit.text(k: Kit, s: [u8], x: i32, y: i32, align: playdate.Align, large: bool, black: bool) needs { playdate.Graphics } {
+    let font = if large { k.large } else { k.small }
+    let width = playdate.Graphics.text_width(font, s, .Utf8, 0)
+    let left = match align { .Left => x, .Center => x - width / 2, .Right => x - width }
+    playdate.Graphics.set_font(font)
+    let _ = playdate.Graphics.set_draw_mode(if black { .FillBlack } else { .FillWhite })
+    let _ = playdate.Graphics.draw_text(s, .Utf8, left, y)
+    let _ = playdate.Graphics.set_draw_mode(.Copy)
+}
+
+/// Text in the making, without the heap.
+@derive(Copy)
+pub struct Line { pub bytes: [u8; 64], pub length: u64 }
+
+pub fn Line.new() -> Line { Line { bytes: [0; 64], length: 0 } }
+
+pub fn Line.view(l: Line) -> [u8] { l.bytes[0..l.length] }
+
+pub fn Line.add(mut l: Line, text: [u8]) {
+    for i in 0..text.len() {
+        l.bytes[l.length] = text[i]
+        l.length += 1
+    }
+}
+
+pub fn Line.add_number(mut l: Line, n: i32) {
+    if n >= 10 { l.add_number(n / 10) }
+    l.bytes[l.length] = '0' + (n % 10).to_u8()
+    l.length += 1
+}
+
+/// Such as "1 turn" or "2 turns".
+pub fn Line.add_turns(mut l: Line, n: i32) {
+    l.add_number(n)
+    l.add(if n == 1 { " turn" } else { " turns" })
+}

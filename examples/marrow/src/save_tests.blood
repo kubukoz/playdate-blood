@@ -1,0 +1,45 @@
+namespace marrow
+
+test "a run survives being saved" {
+    for seed in 1u32..6 {
+        let w = World.new(seed)
+        for _ in 0..60 { let _ = w.step(w.advise()) }
+        if w.mode != Mode.Playing { continue }
+        let back = try { decode(encode(w, 4))? } catch { BadSave {} => {
+            std.test.fail_msg("it can't be read back")
+            return
+        } }
+        assert back.found == w.found - 4
+        // These are for one moment, and not saved.
+        back.found = w.found
+        back.events = w.events
+        back.strike_x = w.strike_x
+        back.strike_y = w.strike_y
+        for i in 0..FOES { back.foes[i].hit = w.foes[i].hit }
+        assert back == w
+    }
+}
+
+test "a save fills its file" {
+    assert SAVE_SIZE == 13 + FOES * 6 + DROPS * 4 + (WIDE * HIGH).to_u64()
+}
+
+test "a damaged save is refused, or safe to play" {
+    let good = encode(World.new(3), 0)
+    let refused: i32 = 0
+    let played: i32 = 0
+    for i in 0..SAVE_SIZE {
+        for n in [0u8, 1, 2, 24, 255] {
+            let bytes = good
+            bytes[i] = n
+            let w = try { decode(bytes)? } catch { BadSave {} => {
+                refused += 1
+                continue
+            } }
+            played += 1
+            // Any of these would trap if something were out of place.
+            for a in ACTIONS { let _ = w.step(a) }
+        }
+    }
+    assert refused > 0 && played > 0
+}

@@ -1,0 +1,275 @@
+namespace marrow
+
+/// Everything the game remembers between frames.
+@repr(C)
+pub struct Game {
+    pub timeline: Timeline
+    pub stage: Stage
+    pub kit: Kit
+    /// On the title, the timeline has the saved run, or a new one.
+    pub title: bool
+    pub saved: bool
+    /// How far the crank has gone since it last moved time, in degrees.
+    pub cranked: f32
+    /// For how many frames a direction has been down.
+    pub held: i32
+    /// The pilot plays, for tools/gif.sh. It also shows off going back, for this many frames more.
+    pub auto: bool
+    pub looking_back: i32
+}
+
+/// How far the crank turns for each turn of the game.
+const DEGREES: f32 = 30.0
+
+// The places of these in `playdate.Event`.
+const LOCK: u32 = 2
+const TERMINATE: u32 = 6
+const LOW_POWER: u32 = 9
+
+/// The note that the menu leaves for the next update.
+const MENU: u32 = 0
+
+extern service Callbacks {
+    @c_symbol("marrow_on_menu") fn on_menu() -> std.ffi.CFn<fn(u32) -> ()>
+}
+
+@c_fn("marrow_on_menu")
+pub fn on_menu(context: u32) needs { playdate.Memory } { playdate.Memory.set_global(MENU, 1) }
+
+@export("pd_game_size")
+pub fn size_of_game() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+@export("pd_game_start")
+pub fn start(mut game: Game) needs { playdate.Api, Callbacks } {
+    game.kit = Kit.new()
+    game.stage.open()
+    let seed: [u8; 1] = [0]
+    if playdate.read_file("autoplay", mut seed) == .Some(1) {
+        game.auto = true
+        // Time is simulated on autopilot, so go as fast as possible.
+        playdate.Display.set_refresh_rate(0.0)
+        game.begin(World.new(seed[0].to_u32()))
+        return
+    }
+    playdate.Display.set_refresh_rate(30.0)
+    let _ = playdate.System.add_menu_item("New run", .Some(Callbacks.on_menu()), 0)
+    game.open_title()
+}
+
+@export("pd_game_update")
+pub fn update(mut game: Game) -> bool needs { playdate.Api } {
+    if game.auto {
+        game.fly()
+        let _ = game.stage.draw()
+        return true
+    }
+    if playdate.Memory.global(MENU) != 0 {
+        playdate.Memory.set_global(MENU, 0)
+        game.begin(new_world())
+    }
+    let b = playdate.buttons()
+    // Read it every time, or what it did on the title would count later.
+    let change = playdate.System.crank_change()
+    if game.title { game.choose(b) } else { game.play(b, change) }
+    // Until someone takes a turn there's nothing to draw, which saves the battery.
+    game.stage.draw()
+}
+
+@export("pd_game_event")
+pub fn event(mut game: Game, kind: u32, _arg: u32) needs { playdate.Files } {
+    let leaving = kind == LOCK || kind == TERMINATE || kind == LOW_POWER
+    if leaving && !game.title && !game.auto { game.save() }
+}
+
+priv fn new_world() -> World needs { playdate.System } {
+    let fraction: u32 = 0
+    let seconds = playdate.System.seconds_since_epoch(mut fraction)
+    World.new(seconds ^ fraction << 20)
+}
+
+/// Keeps the run for next time, or forgets it once it's over.
+fn Game.save(mut g: Game) needs { playdate.Files } {
+    let w = g.timeline.latest()
+    if w.mode == Mode.Playing {
+        let _ = playdate.write_file("run", encode(w, g.timeline.spent))
+    } else {
+        let _ = playdate.Files.unlink("run", false)
+    }
+}
+
+fn Game.load(mut g: Game) -> Option<World> needs { playdate.Files } {
+    let bytes: [u8; 451] = [0; 451]
+    if playdate.read_file("run", mut bytes) != .Some(SAVE_SIZE) { return .None }
+    try { .Some(decode(bytes)?) } catch { BadSave {} => .None }
+}
+
+fn Game.open_title(mut g: Game) needs { playdate.Api } {
+    g.title = true
+    g.saved = false
+    let w = new_world()
+    if g.load() is .Some(run) {
+        g.saved = true
+        w = run
+    }
+    g.timeline.restart(w, 0)
+    g.stage.show(w, w)
+    g.stage.draw_bar(g.kit, w, g.timeline.left(), 0)
+    let best = Line.new()
+    if g.kit.quickest > 0 {
+        best.add("Quickest way out: ")
+        best.add_turns(g.kit.quickest)
+    } else if g.kit.deepest > 0 {
+        best.add("Deepest so far: floor ")
+        best.add_number(g.kit.deepest)
+    } else {
+        best.add("Move and strike with the D-pad")
+    }
+    let choice = if g.saved { "A  go on     B  new run" } else { "A  go down" }
+    g.stage.show_card(g.kit, "Bone Marrow", best.view(), "A waits, and the crank undoes", choice)
+}
+
+fn Game.begin(mut g: Game, w: World) needs { playdate.Api } {
+    g.title = false
+    g.cranked = 0.0
+    g.held = 0
+    g.timeline.restart(w, 0)
+    g.stage.hide_card()
+    g.stage.show(w, w)
+    g.stage.draw_bar(g.kit, w, g.timeline.left(), 0)
+}
+
+fn Game.choose(mut g: Game, b: playdate.ButtonState) needs { playdate.Api } {
+    if b.pushed.has(playdate.A) { g.begin(g.timeline.now()) } else if b.pushed.has(playdate.B) && g.saved { g.begin(new_world()) }
+}
+
+fn Game.play(mut g: Game, b: playdate.ButtonState, change: f32) needs { playdate.Api } {
+    g.cranked += change
+    while g.cranked <= -DEGREES {
+        g.cranked += DEGREES
+        g.look(true)
+    }
+    while g.cranked >= DEGREES {
+        g.cranked -= DEGREES
+        g.look(false)
+    }
+    // For when the crank is docked.
+    if b.pushed.has(playdate.B) { g.look(true) }
+    let mode = g.timeline.now().mode
+    if mode != Mode.Playing {
+        if b.pushed.has(playdate.A) && g.stage.frames == 0 { g.open_title() }
+        return
+    }
+    if b.pushed.has(playdate.A) {
+        g.act(Action.Wait)
+        return
+    }
+    let held = direction(b.held)
+    g.held = if held is .Some(_) { g.held + 1 } else { 0 }
+    if direction(b.pushed) is .Some(a) {
+        g.held = 0
+        g.act(a)
+    } else if held is .Some(a) && g.held > 8 && g.held % 4 == 0 && !g.timeline.now().in_danger() {
+        // Walk on while the way is quiet. With a foe awake, every step takes a push.
+        g.act(a)
+    }
+}
+
+priv fn direction(b: playdate.Buttons) -> Option<Action> {
+    if b.has(playdate.UP) { return .Some(Action.Up) }
+    if b.has(playdate.RIGHT) { return .Some(Action.Right) }
+    if b.has(playdate.DOWN) { return .Some(Action.Down) }
+    if b.has(playdate.LEFT) { return .Some(Action.Left) }
+    .None
+}
+
+fn Game.act(mut g: Game, a: Action) needs { playdate.Api } {
+    let before = g.timeline.now()
+    if !g.timeline.act(a) { return }
+    let now = g.timeline.now()
+    g.arrive(before)
+    g.kit.play(now)
+    if g.auto { return }
+    if now.mode != Mode.Playing { g.kit.finish(now) }
+    if now.events.descended || now.mode != Mode.Playing { g.save() }
+}
+
+/// Goes a turn back or forward, if there's one.
+fn Game.look(mut g: Game, back: bool) needs { playdate.Api } {
+    let before = g.timeline.now()
+    let moved = if back { g.timeline.rewind() } else { g.timeline.forward() }
+    if !moved { return }
+    g.arrive(before)
+    g.kit.tick(g.timeline.back())
+}
+
+/// Shows where the timeline is now.
+fn Game.arrive(mut g: Game, before: World) needs { playdate.Api } {
+    let w = g.timeline.now()
+    let left = g.timeline.left()
+    g.stage.show(before, w)
+    g.stage.draw_bar(g.kit, w, left, g.timeline.back())
+    match w.mode {
+        .Playing => {
+            if before.mode != Mode.Playing { g.stage.hide_card() }
+        }
+        .Dead => {
+            let undo = Line.new()
+            if left > 0 {
+                undo.add("Crank back, up to ")
+                undo.add_turns(left)
+            } else {
+                undo.add("No marrow left to go back")
+            }
+            let place = Line.new()
+            place.add("Floor ")
+            place.add_number(w.floor)
+            place.add(", after ")
+            place.add_turns(w.turn)
+            g.stage.show_card(g.kit, "You came apart", place.view(), undo.view(), "A  start over")
+        }
+        .Won => {
+            let turns = Line.new()
+            turns.add("Out of the bone in ")
+            turns.add_turns(w.turn)
+            g.stage.show_card(g.kit, "Into the blood", turns.view(), "", "A  once more")
+        }
+    }
+}
+
+/// A frame of the pilot's: a turn whenever the last one has been shown.
+fn Game.fly(mut g: Game) needs { playdate.Api } {
+    if g.stage.frames > 0 { return }
+    if g.looking_back > 0 {
+        g.looking_back -= 1
+        if g.looking_back >= 10 { g.look(true) }
+        return
+    }
+    let w = g.timeline.now()
+    if w.turn == 45 && g.timeline.spent == 0 {
+        // Five turns back, and a moment to look.
+        g.looking_back = 15
+        return
+    }
+    g.act(w.advise())
+}
+
+/// Never runs. A device build keeps only what `main` reaches, so this reaches every export.
+pub fn main() -> u8 {
+    provide { playdate.Api, Callbacks } {
+        let w = World.new(1)
+        let none = playdate.Sprite.none()
+        let game = Game {
+            timeline: Timeline { moments: [w; 64], first: 0, count: 0, place: 0, spent: 0 }
+            stage: Stage {
+                cast: playdate.BitmapTable.none(), map: playdate.TileMap.none(), ground: none, hero: none
+                foes: [none; 12], drops: [none; 4], bar: none, bar_image: playdate.Bitmap.none()
+                card: none, card_image: playdate.Bitmap.none(), from: w, to: w, frames: 0, dirty: false
+            }
+            kit: Kit.new(), title: true, saved: false, cranked: 0.0, held: 0, auto: false, looking_back: 0
+        }
+        start(mut game)
+        on_menu(0)
+        event(mut game, 0, 0)
+        if update(mut game) && size_of_game() > 0 { 0 } else { 1 }
+    }
+}

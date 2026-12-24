@@ -1,0 +1,226 @@
+namespace marrow
+
+// Everything on the screen is a sprite: the floor, which is a tile map, those on it, the bar at the
+// top and the card for messages. The SDK then draws only what changed.
+
+const SIZE: i32 = 16
+/// Frames in which everyone gets to where they go.
+const MOVE: i32 = 5
+const CARD_WIDTH: i32 = 300
+const CARD_HEIGHT: i32 = 132
+
+// Places in images/cast, which tools/art.py draws.
+const HERO: i32 = 0
+const HERO_HURT: i32 = 1
+const BACTERIUM: i32 = 2
+const VIRUS: i32 = 4
+const OSTEOCLAST: i32 = 6
+const RED_CELL: i32 = 9
+const RED_CELL_GONE: i32 = 10
+const MARROW: i32 = 11
+const PUFF: i32 = 12
+
+@repr(C)
+pub struct Stage {
+    pub cast: playdate.BitmapTable
+    pub map: playdate.TileMap
+    pub ground: playdate.Sprite
+    pub hero: playdate.Sprite
+    pub foes: [playdate.Sprite; 12]
+    pub drops: [playdate.Sprite; 4]
+    pub bar: playdate.Sprite
+    pub bar_image: playdate.Bitmap
+    pub card: playdate.Sprite
+    pub card_image: playdate.Bitmap
+    /// The moments that it's between, and how many frames are left to get there.
+    pub from: World
+    pub to: World
+    pub frames: i32
+    /// Whether the screen has to be drawn again.
+    pub dirty: bool
+}
+
+priv fn new_sprite(z: i16) -> playdate.Sprite needs { playdate.Sprites } {
+    let s = playdate.Sprites.new()
+    playdate.Sprites.set_z_index(s, z)
+    playdate.Sprites.add(s)
+    s
+}
+
+/// Works in place, as `Stage` has two `World`s in it.
+pub fn Stage.open(mut s: Stage) needs { playdate.Api } {
+    let tiles = playdate.Graphics.load_bitmap_table("images/tiles")
+    s.cast = playdate.Graphics.load_bitmap_table("images/cast")
+    if tiles.is_none() || s.cast.is_none() { playdate.System.error("the images are missing") }
+    playdate.Graphics.set_background_color(.Black)
+
+    s.map = playdate.TileMaps.new()
+    playdate.TileMaps.set_image_table(s.map, tiles)
+    playdate.TileMaps.set_size(s.map, WIDE, HIGH)
+    s.ground = new_sprite(0)
+    playdate.Sprites.set_tilemap(s.ground, s.map)
+    // A sprite doesn't take its size from its tile map.
+    playdate.Sprites.set_size(s.ground, (WIDE * SIZE).to_f32(), (HIGH * SIZE).to_f32())
+    playdate.Sprites.set_opaque(s.ground, true)
+    playdate.Sprites.set_center(s.ground, 0.0, 0.0)
+    playdate.Sprites.move_to(s.ground, 0.0, SIZE.to_f32())
+
+    for i in 0..DROPS { s.drops[i] = new_sprite(1) }
+    for i in 0..FOES { s.foes[i] = new_sprite(2) }
+    s.hero = new_sprite(3)
+
+    s.bar_image = playdate.Graphics.new_bitmap(playdate.SCREEN_WIDTH, SIZE, playdate.BLACK)
+    s.bar = new_sprite(4)
+    playdate.Sprites.set_image(s.bar, s.bar_image, .None)
+    playdate.Sprites.move_to(s.bar, 200.0, 8.0)
+
+    s.card_image = playdate.Graphics.new_bitmap(CARD_WIDTH, CARD_HEIGHT, playdate.CLEAR)
+    s.card = new_sprite(5)
+    playdate.Sprites.set_image(s.card, s.card_image, .None)
+    playdate.Sprites.move_to(s.card, 200.0, 128.0)
+    playdate.Sprites.set_visible(s.card, false)
+}
+
+/// The picture for a cell. Bone has one for each way its neighbours can be open.
+fn World.picture(w: World, x: i32, y: i32) -> u16 {
+    match w.tiles[at(x, y)] {
+        .Exit => 20
+        .Hollow => {
+            // Mostly plain, with a speck here and there.
+            let n = (x * 7 + y * 13 + x * y) % 9
+            if n < 4 { 16 + n.to_u16() } else { 16 }
+        }
+        .Bone => {
+            let open: u16 = 0
+            if y > 0 && w.tiles[at(x, y - 1)] != Tile.Bone { open += 1 }
+            if x < WIDE - 1 && w.tiles[at(x + 1, y)] != Tile.Bone { open += 2 }
+            if y < HIGH - 1 && w.tiles[at(x, y + 1)] != Tile.Bone { open += 4 }
+            if x > 0 && w.tiles[at(x - 1, y)] != Tile.Bone { open += 8 }
+            open
+        }
+    }
+}
+
+/// Goes from one moment to the next, or the one before, or to somewhere else altogether.
+pub fn Stage.show(mut s: Stage, from: World, to: World) needs { playdate.Api } {
+    s.from = from
+    s.to = to
+    s.frames = if from.floor == to.floor { MOVE } else { 0 }
+    let pictures: [u16; 350] = [0; 350]
+    for y in 0..HIGH {
+        for x in 0..WIDE { pictures[at(x, y)] = to.picture(x, y) }
+    }
+    playdate.TileMaps.set_tiles(s.map, pictures, WIDE)
+    playdate.Sprites.mark_dirty(s.ground)
+    for i in 0..DROPS {
+        let d = to.drops[i]
+        s.put(s.drops[i], if d.heals { RED_CELL } else { MARROW }, d.x.to_f32(), d.y.to_f32())
+        playdate.Sprites.set_visible(s.drops[i], d.there)
+    }
+    s.place()
+}
+
+/// Puts a sprite with a picture of the cast on a cell, or between some.
+fn Stage.put(mut s: Stage, sprite: playdate.Sprite, picture: i32, x: f32, y: f32) needs { playdate.Sprites, playdate.Graphics } {
+    playdate.Sprites.set_image(sprite, playdate.Graphics.table_bitmap(s.cast, picture), .None)
+    let size = SIZE.to_f32()
+    playdate.Sprites.move_to(sprite, std.f32.floor(x * size + 8.5), std.f32.floor(y * size + 24.5))
+    s.dirty = true
+}
+
+fn between(a: i32, b: i32, t: f32) -> f32 { a.to_f32() + (b - a).to_f32() * t }
+
+/// Puts everyone where they are in this frame.
+fn Stage.place(mut s: Stage) needs { playdate.Sprites, playdate.Graphics } {
+    let from = s.from
+    let to = s.to
+    let t = 1.0 - s.frames.to_f32() / MOVE.to_f32()
+    // Whoever strikes jumps at the other and back, but not when time runs backwards.
+    let jump: f32 = if to.turn > from.turn { 2.0 * t * (1.0 - t) } else { 0.0 }
+    let x = between(from.x, to.x, t) + to.strike_x.to_f32() * jump
+    let y = between(from.y, to.y, t) + to.strike_y.to_f32() * jump
+    let hurt = to.mode == Mode.Dead || s.frames > 0 && jump > 0.0 && to.events.hurt
+    s.put(s.hero, if hurt { HERO_HURT } else { HERO }, x, y)
+    for i in 0..FOES {
+        let was = from.foes[i]
+        let is_now = to.foes[i]
+        let dies = was.health > 0 && is_now.health == 0 && s.frames > 0
+        playdate.Sprites.set_visible(s.foes[i], is_now.health > 0 || dies)
+        if dies {
+            s.put(s.foes[i], PUFF, was.x.to_f32(), was.y.to_f32())
+            continue
+        }
+        if is_now.health == 0 { continue }
+        let start = if was.health > 0 { was } else { is_now }
+        let lunge: f32 = if is_now.hit { jump } else { 0.0 }
+        let foe_x = between(start.x, is_now.x, t) + (to.x - is_now.x).to_f32() * lunge
+        let foe_y = between(start.y, is_now.y, t) + (to.y - is_now.y).to_f32() * lunge
+        let mood: i32 = if !is_now.awake { 0 } else if is_now.ready { 2 } else { 1 }
+        let kind = match is_now.kind { .Bacterium => BACTERIUM, .Virus => VIRUS, .Osteoclast => OSTEOCLAST }
+        s.put(s.foes[i], kind + mood, foe_x, foe_y)
+    }
+}
+
+/// Moves on by a frame, and draws if anything changed. Returns whether it did.
+pub fn Stage.draw(mut s: Stage) -> bool needs { playdate.Api } {
+    if s.frames > 0 {
+        s.frames -= 1
+        s.place()
+    }
+    if !s.dirty { return false }
+    s.dirty = false
+    playdate.Sprites.update_and_draw()
+    true
+}
+
+/// The bar at the top: health, the floor, and turns to take back. It turns white in the past.
+pub fn Stage.draw_bar(mut s: Stage, k: Kit, w: World, left: i32, back: i32) needs { playdate.Api } {
+    let past = back > 0
+    playdate.Graphics.push_context(s.bar_image)
+    playdate.Graphics.clear(if past { playdate.WHITE } else { playdate.BLACK })
+    for i in 0i32..MAX_HEALTH {
+        let picture = if i < w.health { RED_CELL } else { RED_CELL_GONE }
+        playdate.Graphics.draw_bitmap(playdate.Graphics.table_bitmap(s.cast, picture), 2 + i * 15, 0, .None)
+    }
+    let middle = Line.new()
+    if past {
+        middle.add_turns(back)
+        middle.add(" back")
+    } else {
+        middle.add("Floor ")
+        middle.add_number(w.floor)
+        middle.add(" of ")
+        middle.add_number(FLOORS)
+    }
+    k.text(middle.view(), 200, -2, .Center, false, past)
+    let number = Line.new()
+    number.add_number(left)
+    k.text(number.view(), 378, -2, .Right, false, past)
+    playdate.Graphics.draw_bitmap(playdate.Graphics.table_bitmap(s.cast, MARROW), 381, 0, .None)
+    playdate.Graphics.pop_context()
+    playdate.Sprites.mark_dirty(s.bar)
+    s.dirty = true
+}
+
+/// Shows a card with a heading and up to three lines.
+pub fn Stage.show_card(mut s: Stage, k: Kit, heading: [u8], first: [u8], second: [u8], third: [u8]) needs { playdate.Api } {
+    playdate.Graphics.push_context(s.card_image)
+    playdate.Graphics.clear(playdate.CLEAR)
+    playdate.Graphics.fill_round_rect(0, 0, CARD_WIDTH, CARD_HEIGHT, 10, playdate.BLACK)
+    playdate.Graphics.fill_round_rect(3, 3, CARD_WIDTH - 6, CARD_HEIGHT - 6, 8, playdate.WHITE)
+    playdate.Graphics.fill_round_rect(5, 5, CARD_WIDTH - 10, CARD_HEIGHT - 10, 6, playdate.BLACK)
+    let middle = CARD_WIDTH / 2
+    k.text(heading, middle, 14, .Center, true, false)
+    k.text(first, middle, 54, .Center, false, false)
+    k.text(second, middle, 76, .Center, false, false)
+    k.text(third, middle, 98, .Center, false, false)
+    playdate.Graphics.pop_context()
+    playdate.Sprites.set_visible(s.card, true)
+    playdate.Sprites.mark_dirty(s.card)
+    s.dirty = true
+}
+
+pub fn Stage.hide_card(mut s: Stage) needs { playdate.Sprites } {
+    playdate.Sprites.set_visible(s.card, false)
+    s.dirty = true
+}

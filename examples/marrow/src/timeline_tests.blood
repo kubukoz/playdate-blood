@@ -1,0 +1,72 @@
+namespace marrow
+
+priv fn timeline(w: World) -> Timeline {
+    let t = Timeline { moments: [w; 64], first: 0, count: 0, place: 0, spent: 0 }
+    t.restart(w, 0)
+    t
+}
+
+test "looking back is free, and acting there isn't" {
+    let start = corridor()
+    let t = timeline(start)
+    for _ in 0..4 { assert t.act(Action.Right) }
+    let end = t.now()
+    for _ in 0..3 { assert t.rewind() }
+    assert t.now().x == 2 && t.back() == 3 && t.left() == START_TURNS - 3
+    for _ in 0..3 { assert t.forward() }
+    assert !t.forward() && t.now() == end && t.left() == START_TURNS
+    for _ in 0..3 { assert t.rewind() }
+    // A turn that isn't possible doesn't cost anything.
+    assert !t.act(Action.Up) && t.back() == 3
+    assert t.act(Action.Wait)
+    assert t.back() == 0 && t.spent == 3 && t.left() == START_TURNS - 3 && t.now().x == 2
+}
+
+test "the same turns lead to the same place" {
+    let t = timeline(World.new(5))
+    let turns: [Action; 6] = [Action.Wait; 6]
+    for i in 0..6 {
+        turns[i] = t.now().advise()
+        assert t.act(turns[i])
+    }
+    let end = t.now()
+    for _ in 0..6 { assert t.rewind() }
+    for a in turns { assert t.act(a) }
+    assert t.now() == end
+}
+
+test "finding the same marrow twice gains nothing" {
+    let w = corridor()
+    w.drops[0] = Drop { x: 2, y: 1, heals: false, there: true }
+    let t = timeline(w)
+    assert t.act(Action.Right)
+    assert t.left() == START_TURNS + DROP_TURNS
+    for n in 1i32..START_TURNS + 1 {
+        assert t.rewind()
+        assert t.act(Action.Right)
+        assert t.left() == START_TURNS + DROP_TURNS - n
+    }
+    // What's left comes from the marrow itself, so there's no going back to before it.
+    assert t.left() == DROP_TURNS && !t.rewind()
+}
+
+test "you can come back from the dead" {
+    let w = corridor()
+    w.health = 1
+    w.foes[0] = foe(Kind.Bacterium, 3, 1, 1)
+    let t = timeline(w)
+    assert t.act(Action.Right)
+    assert t.now().mode == Mode.Dead && !t.act(Action.Right)
+    assert t.rewind() && t.act(Action.Wait)
+    assert t.now().mode == Mode.Playing
+}
+
+test "only the last moments are kept" {
+    let t = timeline(corridor())
+    t.spent = -1000
+    for _ in 0..200 { assert t.act(Action.Wait) }
+    let n: i32 = 0
+    while t.rewind() { n += 1 }
+    assert n == PAST.to_i32() - 1 && t.now().turn == 200 - n
+    assert t.latest().turn == 200
+}
