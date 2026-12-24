@@ -10,7 +10,7 @@ That's **[Bloodstream](examples/bloodstream)**, which runs on a real Playdate an
 
 You need:
 
-- Blood 0.0.19
+- Blood 0.0.22
 - the [Playdate SDK](https://play.date/dev/) 3.1.2
 - Clang 20 or newer with the ARM backend; Apple's works
 - for the device, `arm-none-eabi-gcc`
@@ -252,13 +252,13 @@ The rewrite is small:
 - It removes the WebAssembly allocator and libc functions from Blood's runtime.
 - It sends Blood's traps to the Playdate's error screen.
 
-This relies on what Blood 0.0.19 happens to emit, so another version may need changes to the rewrite.
+This relies on what Blood 0.0.22 happens to emit, so another version may need changes to the rewrite.
 
 ### The bindings
 
 [`gen_bindings.py`](playdate/tools/gen_bindings.py) reads the SDK's headers and writes `api.blood` and the C functions behind it. Functions it can't work out are written by hand in [`extra.c`](playdate/c/extra.c). For a new SDK, run it again: it stops at any function or constant that is neither bound nor listed as left out.
 
-Handles are 64-bit even on the console, because Blood 0.0.19 [can't lay out a 32-bit pointer in a C struct](https://github.com/anomalyco/blood/issues/654).
+Handles are 64-bit even on the console, because Blood 0.0.19 [couldn't lay out a 32-bit pointer in a C struct](https://github.com/anomalyco/blood/issues/654). Blood 0.0.22 can, but the handles haven't changed.
 
 | Path | What's there |
 | --- | --- |
