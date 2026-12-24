@@ -1,0 +1,152 @@
+namespace platelet
+
+/// Everything the game remembers between frames.
+@repr(C)
+pub struct Game {
+    pub world: World
+    pub kit: Kit
+    pub music: Music
+    /// On the title, `world` is the level to start, and stands still.
+    pub title: bool
+    pub camera: f32
+    /// In seconds.
+    pub time: f32
+    /// Time that no step has covered yet, and what the player did in it.
+    pub lag: f32
+    pub pressed: bool
+    pub cranked: f32
+    /// What a file named `autoplay` says: the level, then inputs for the pilot from tools/route.
+    pub route: [u8; 400]
+    pub route_length: u64
+    pub route_step: u64
+}
+
+/// The note that the menu leaves for the next update.
+const MENU: u32 = 0
+
+extern service Callbacks {
+    @c_symbol("platelet_on_menu") fn on_menu() -> std.ffi.CFn<fn(u32) -> ()>
+}
+
+@c_fn("platelet_on_menu")
+pub fn on_menu(context: u32) needs { playdate.Memory } { playdate.Memory.set_global(MENU, 1) }
+
+@export("pd_game_size")
+pub fn size() -> u32 { std.mem.size_of<Game>().to_u32() }
+
+@export("pd_game_start")
+pub fn start(mut game: Game) needs { playdate.Api, Callbacks } {
+    game.kit = Kit.new()
+    game.music = Music.new()
+    // Its first character is the level, from 1.
+    let read = playdate.read_file("autoplay", mut game.route) ?? 0
+    if read > 1 {
+        game.route_length = read
+        game.route_step = HOLD.to_u64()
+        game.world = World.new((game.route[0] - '1').to_u64())
+        game.camera = game.world.camera()
+        // Time is simulated on autopilot, so go as fast as possible.
+        playdate.Display.set_refresh_rate(0.0)
+    } else {
+        game.title = true
+        game.world = World.new(game.kit.open - 1)
+        playdate.Display.set_refresh_rate(50.0)
+        let _ = playdate.System.add_menu_item("Levels", .Some(Callbacks.on_menu()), 0)
+    }
+    playdate.System.reset_elapsed_time()
+}
+
+@export("pd_game_update")
+pub fn update(mut game: Game) -> bool needs { playdate.Api } {
+    if playdate.Memory.global(MENU) != 0 {
+        playdate.Memory.set_global(MENU, 0)
+        game.title = true
+    }
+    let dt = std.f32.min(playdate.System.elapsed_time(), 0.08)
+    playdate.System.reset_elapsed_time()
+    let docked = playdate.System.is_crank_docked()
+    if game.route_length > 0 {
+        // Two steps a frame, for recording at 25 frames a second.
+        game.time += 2.0 * STEP_SECONDS
+        for _ in 0..2 { game.step(game.next_in_route()) }
+    } else {
+        game.time += dt
+        let b = playdate.buttons()
+        if game.title { game.choose(b) } else { game.play(b, dt) }
+    }
+    game.music.play(game.title)
+    if game.title {
+        draw_title(game.kit, game.world.level, game.time)
+    } else {
+        game.world.draw(game.kit, game.camera, game.time, docked)
+    }
+    true
+}
+
+fn Game.enter(mut g: Game, level: u64) {
+    g.world = World.new(level)
+    g.camera = g.world.camera()
+    g.title = false
+    g.lag = 0.0
+    g.pressed = false
+    g.cranked = 0.0
+}
+
+/// Picks a level on the title.
+fn Game.choose(mut g: Game, b: playdate.ButtonState) {
+    let level = g.world.level
+    if b.pushed.has(playdate.LEFT) && level > 0 { g.world.level = level - 1 }
+    if b.pushed.has(playdate.RIGHT) && level + 1 < g.kit.open { g.world.level = level + 1 }
+    if b.pushed.has(playdate.A) || b.pushed.has(playdate.B) { g.enter(g.world.level) }
+}
+
+/// Runs as many steps as the time since the last frame needs.
+fn Game.play(mut g: Game, b: playdate.ButtonState, dt: f32) needs { playdate.Api } {
+    let pushed = b.pushed.has(playdate.A) || b.pushed.has(playdate.B)
+    if g.world.mode == Mode.Healed && g.world.mode_steps > 40 && pushed {
+        if g.world.level + 1 < LEVELS { g.enter(g.world.level + 1) } else { g.title = true }
+        return
+    }
+    let right: f32 = if b.held.has(playdate.RIGHT) { 1.0 } else { 0.0 }
+    let left: f32 = if b.held.has(playdate.LEFT) { 1.0 } else { 0.0 }
+    let up: f32 = if b.held.has(playdate.UP) { 0.02 } else { 0.0 }
+    let down: f32 = if b.held.has(playdate.DOWN) { 0.02 } else { 0.0 }
+    // A frame can have no step, so a tap or a turn waits for the next one.
+    if pushed { g.pressed = true }
+    g.cranked += playdate.System.crank_change() / 360.0
+    g.lag += dt
+    while g.lag >= STEP_SECONDS {
+        g.lag -= STEP_SECONDS
+        let jump = g.pressed || b.held.has(playdate.A) || b.held.has(playdate.B)
+        g.step(Input { run: right - left, jump, turn: g.cranked + up - down })
+        g.pressed = false
+        g.cranked = 0.0
+    }
+}
+
+fn Game.step(mut g: Game, input: Input) needs { playdate.Api } {
+    g.world.step(input)
+    g.camera += (g.world.camera() - g.camera) * 0.08
+    if g.world.events.healed { g.kit.finish(g.world.level, g.world.steps) }
+    g.kit.play(g.world.events)
+}
+
+fn Game.next_in_route(mut g: Game) -> Input {
+    let at = g.route_step / HOLD.to_u64()
+    if at >= g.route_length { return pilot_input(2) }
+    g.route_step += 1
+    pilot_input(g.route[at] - '0')
+}
+
+/// Never runs. A device build keeps only what `main` reaches, so this reaches every export.
+pub fn main() -> u8 {
+    provide { playdate.Api, Callbacks } {
+        let game = Game {
+            world: World.new(0), kit: Kit.new(), music: Music.new(), title: true, camera: 0.0, time: 0.0
+            lag: 0.0, pressed: false, cranked: 0.0, route: [0; 400], route_length: 0, route_step: 0
+        }
+        start(mut game)
+        on_menu(0)
+        if update(mut game) && size() > 0 { 0 } else { 1 }
+    }
+}

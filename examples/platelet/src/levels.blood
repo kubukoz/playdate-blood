@@ -1,0 +1,104 @@
+namespace platelet
+
+pub const LEVELS: u64 = 5
+pub const ROWS: i32 = 12
+
+/// `#` is solid, and `-` only from above. `^` is plaque, and hurts. `s` is a spring, `o` a red cell,
+/// `v` a virus, `C` a checkpoint, `P` the start and `W` the wound.
+///
+/// The rest move with the crank, and are drawn here where they are before it turns. They're three
+/// tiles wide and go five tiles: `L` up, `l` down, `M` right and `m` left.
+///
+/// The last row is as wide as the level. Shorter ones end in air.
+const MAPS: [[str; 12]; 5] = [
+    [
+        ""
+        ""
+        ""
+        ""
+        "                                 o o"
+        "                                 ---"
+        "                o o                       o o o"
+        "                ---          ---          -----"
+        "         o o"
+        " P      #   #        o  ^^       v  #           C     v    ^^      W"
+        "###################  ####################   ##########################"
+        "###################  ####################   ##########################"
+    ]
+    [
+        ""
+        ""
+        ""
+        "                     oo"
+        "                    ----"
+        "              o   --        v                           #####"
+        "             ---          ######          o o           #####"
+        "        o                           oo    ---           #####"
+        "        #                          ###            o     #####"
+        " P      #   s     ^^^^^^^^^^^ Cs         ^^^    C   s   #####   v   ^^  W"
+        "##############################################  ##########################"
+        "##############################################  ##########################"
+    ]
+    [
+        ""
+        ""
+        ""
+        "             o                                         o"
+        ""
+        "              ####                           l        ####"
+        "              ####            o                       ####"
+        "              ####                                    ####"
+        "              ####    o                               ####"
+        " P            ####  v       ^^^      C     o          ####     v  ^^^  W"
+        "###########L  ########################  L         L   ##################"
+        "###########   ########################                ##################"
+    ]
+    [
+        ""
+        ""
+        ""
+        "                                       o"
+        "                                      ---"
+        ""
+        "              o                                   o"
+        "                                   s             ---    ---"
+        "                                 ----"
+        " P               o       C  v                C                v  ^^   W"
+        "#######M        #############M       m  #######^^^^^^^^^^^^^#############"
+        "#######         #############           ##################################"
+    ]
+    [
+        ""
+        ""
+        "                         o"
+        "                                                       oo"
+        "                        ----                          ----"
+        "             o   ####                              l        ####"
+        "             --- ####         v                             ####"
+        "        o        ####     #######            o              ####"
+        "       ---       ####                                       ####"
+        " P  ^^     v s ^^####  s  ^^^^^^^   C                 o     ####  v ^^ v  W"
+        "#####################################M       m  L   ###########################"
+        "#####################################               ###########################"
+    ]
+]
+
+pub fn level_name(level: u64) -> str {
+    match level {
+        0 => "First drop"
+        1 => "Bounce back"
+        2 => "Under pressure"
+        3 => "Go with the flow"
+        _ => "Deep cut"
+    }
+}
+
+pub fn level_width(level: u64) -> i32 { MAPS[level][11].len().to_i32() }
+
+/// What the map has at a column and row. Past the sides it's solid, and above and below it's air.
+pub fn tile(level: u64, column: i32, row: i32) -> u8 {
+    if column < 0 || column >= level_width(level) { return '#' }
+    if row < 0 || row >= ROWS { return ' ' }
+    let at = column.to_u64()
+    if at < MAPS[level][row.to_u64()].len() { MAPS[level][row.to_u64()].byte(at) } else { ' ' }
+}

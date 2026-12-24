@@ -1,0 +1,19 @@
+namespace platelet_route
+
+/// Prints a route through the level whose number, from 1, is the argument.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let level = try { std.num.parse_u64(args[0])? } catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }
+    if level < 1 || level > platelet.LEVELS { return 2 }
+    let seen: [bool; 12] = [false; 12]
+    let route = try { platelet.finish_route(level - 1, mut seen)? } catch {
+        platelet.Lost { .. } => { return 1 }
+    }
+    try { std.sys.Stdio.write_out(route)? } catch {
+        std.sys.IoError { .. } => { return 1 }
+    }
+    0
+}

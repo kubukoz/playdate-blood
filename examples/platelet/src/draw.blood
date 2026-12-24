@@ -1,0 +1,331 @@
+namespace platelet
+
+/// Sine to within 0.06, which is plenty for a wobble, of an angle in full turns.
+fn wave(turns: f32) -> f32 {
+    let t = turns - std.f32.floor(turns)
+    if t < 0.5 { 16.0 * t * (0.5 - t) } else { 16.0 * (t - 0.5) * (t - 1.0) }
+}
+
+fn px(x: f32) -> i32 { std.f32.floor(x + 0.5).to_i32() }
+
+fn rect(x: i32, y: i32, w: i32, h: i32, color: playdate.Color) needs { playdate.Graphics } {
+    playdate.Graphics.fill_rect(x, y, w, h, color)
+}
+
+fn disc(x: i32, y: i32, r: i32, color: playdate.Color) needs { playdate.Graphics } {
+    playdate.fill_circle(x, y, r, color)
+}
+
+fn line(x1: i32, y1: i32, x2: i32, y2: i32, width: i32) needs { playdate.Graphics } {
+    playdate.Graphics.draw_line(x1, y1, x2, y2, width, playdate.BLACK)
+}
+
+/// A white box with a black edge.
+fn panel(x: i32, y: i32, w: i32, h: i32) needs { playdate.Graphics } {
+    playdate.Graphics.fill_round_rect(x, y, w, h, 6, playdate.BLACK)
+    playdate.Graphics.fill_round_rect(x + 2, y + 2, w - 4, h - 4, 4, playdate.WHITE)
+}
+
+/// Where the view should start to show the player with some room ahead.
+pub fn World.camera(w: World) -> f32 {
+    let end = level_width(w.level).to_f32() * TILE - 400.0
+    std.f32.clamp(w.x + WIDTH / 2.0 - 200.0 + w.facing * 40.0, 0.0, end)
+}
+
+/// Red cells drifting in the distance.
+fn draw_backdrop(camera: f32, time: f32) needs { playdate.Graphics } {
+    playdate.Graphics.clear(playdate.WHITE)
+    let shift = camera * 0.3 + time * 6.0
+    let first = std.f32.floor(shift / 90.0).to_i32()
+    for i in first..first + 6 {
+        let x = px(i.to_f32() * 90.0 - shift) + 20
+        let y = 50 + i * 67 % 130 + px(4.0 * wave(time * 0.2 + i.to_f32() * 0.3))
+        let r = 18 + i * 5 % 14
+        disc(x, y, r, playdate.Color.shade(14))
+        disc(x, y, r / 2, playdate.Color.shade(15))
+    }
+}
+
+fn draw_plaque(x: i32, y: i32) needs { playdate.Graphics } {
+    for i in 0..2 {
+        let left = x + i.to_i32() * 10
+        let points: [i32; 6] = [left, y + 20, left + 5, y + 6, left + 10, y + 20]
+        playdate.Graphics.fill_polygon(points, playdate.BLACK, .NonZero)
+        line(left + 5, y + 12, left + 5, y + 17, 1)
+        playdate.Graphics.draw_line(left + 4, y + 13, left + 4, y + 18, 1, playdate.WHITE)
+    }
+}
+
+fn draw_spring(x: i32, y: i32, sprung: bool) needs { playdate.Graphics } {
+    let top = if sprung { y + 4 } else { y + 11 }
+    line(x + 5, y + 19, x + 14, (top + y + 19) / 2, 2)
+    line(x + 14, (top + y + 19) / 2, x + 5, top, 2)
+    playdate.Graphics.fill_round_rect(x + 1, top - 2, 18, 5, 2, playdate.BLACK)
+}
+
+fn draw_checkpoint(x: i32, y: i32, reached: bool, time: f32) needs { playdate.Graphics } {
+    rect(x + 4, y - 12, 2, 32, playdate.BLACK)
+    let tip = y - 6 + px(2.0 * wave(time))
+    let flag: [i32; 6] = [x + 6, y - 12, x + 20, tip, x + 6, y]
+    playdate.Graphics.fill_polygon(flag, if reached { playdate.BLACK } else { playdate.Color.shade(12) }, .NonZero)
+    line(x + 6, y - 12, x + 20, tip, 1)
+    line(x + 20, tip, x + 6, y, 1)
+}
+
+/// The wound, and the clot that closes it from 0 to 1.
+fn draw_wound(x: i32, y: i32, time: f32, closed: f32) needs { playdate.Graphics } {
+    let beat = px(1.5 * wave(time))
+    playdate.Graphics.fill_ellipse(x - 14 - beat, y - 32, 44 + beat * 2, 54, 0.0, 0.0, playdate.BLACK)
+    playdate.Graphics.fill_ellipse(x - 7, y - 25, 30, 42, 0.0, 0.0, playdate.Color.shade(6))
+    playdate.Graphics.fill_ellipse(x, y - 17, 16, 28, 0.0, 0.0, playdate.WHITE)
+    for i in 0..5 {
+        if closed * 5.0 <= i.to_f32() { break }
+        let at = y - 27 + i.to_i32() * 10
+        playdate.Graphics.draw_line(x - 16, at, x + 32, at + 6, 6, playdate.BLACK)
+        playdate.Graphics.draw_line(x - 15, at, x + 31, at + 6, 3, playdate.WHITE)
+        playdate.Graphics.draw_line(x + 32, at, x - 16, at + 6, 6, playdate.BLACK)
+        playdate.Graphics.draw_line(x + 31, at, x - 15, at + 6, 3, playdate.WHITE)
+    }
+}
+
+fn World.draw_tiles(w: World, camera: i32, time: f32) needs { playdate.Graphics } {
+    let first = camera / 20
+    let last = std.num.min(first + 21, level_width(w.level))
+    for row in 0..ROWS {
+        let y = row * 20
+        let column = first
+        while column < last {
+            let x = column * 20 - camera
+            let t = tile(w.level, column, row)
+            if t == '#' {
+                // Neighbours are drawn as one.
+                let end = column + 1
+                while end < last && tile(w.level, end, row) == '#' { end += 1 }
+                rect(x, y, (end - column) * 20, 20, playdate.Color.shade(3))
+                for c in column..end { w.draw_edges(c, row, c * 20 - camera, y) }
+                column = end
+                continue
+            }
+            match t {
+                '-' => {
+                    rect(x, y, 20, 5, playdate.BLACK)
+                    line(x, y + 5, x + 10, y + 11, 1)
+                    line(x + 10, y + 11, x + 20, y + 5, 1)
+                }
+                '^' => draw_plaque(x, y)
+                's' => {
+                    let near = w.x + WIDTH > column.to_f32() * TILE && w.x < column.to_f32() * TILE + TILE
+                    draw_spring(x, y, near && w.vy < -4.0 && w.y > y.to_f32() - 70.0)
+                }
+                'C' => draw_checkpoint(x, y, w.home_x >= column.to_f32() * TILE, time)
+                _ => {}
+            }
+            column += 1
+        }
+    }
+    // It's wider than a tile, so it can show while its column doesn't.
+    for column in first..level_width(w.level) {
+        if tile(w.level, column, 9) == 'W' {
+            let closed: f32 = if w.mode == Mode.Healed { w.mode_steps.to_f32() / 30.0 } else { 0.0 }
+            draw_wound(column * 20 - camera, 180, time, closed)
+        }
+    }
+}
+
+/// A lining where tissue meets the open.
+fn World.draw_edges(w: World, column: i32, row: i32, x: i32, y: i32) needs { playdate.Graphics } {
+    if row > 0 && !solid(w.level, column, row - 1) {
+        rect(x, y, 20, 6, playdate.BLACK)
+        rect(x, y + 2, 20, 2, playdate.WHITE)
+    }
+    if !solid(w.level, column - 1, row) { rect(x, y, 3, 20, playdate.BLACK) }
+    if !solid(w.level, column + 1, row) { rect(x + 17, y, 3, 20, playdate.BLACK) }
+    if row + 1 < ROWS && !solid(w.level, column, row + 1) { rect(x, y + 17, 20, 3, playdate.BLACK) }
+    if (column * 7 + row * 5) % 4 == 0 { disc(x + 10, y + 12, 2, playdate.BLACK) }
+}
+
+fn World.draw_lifts(w: World, camera: i32) needs { playdate.Graphics } {
+    for i in 0..w.lift_count {
+        let l = w.lifts[i]
+        // Dots show the way it goes.
+        for k in 0..11 {
+            let at = k.to_f32() / 10.0
+            disc(px(l.x_at(at)) + 30 - camera, px(l.y_at(at)) + 6, 1, playdate.BLACK)
+        }
+        let x = px(l.x_at(w.dial)) - camera
+        let y = px(l.y_at(w.dial))
+        playdate.Graphics.fill_round_rect(x, y, 60, 12, 5, playdate.BLACK)
+        playdate.Graphics.fill_round_rect(x + 2, y + 2, 56, 8, 3, playdate.WHITE)
+        // A crank that turns along.
+        disc(x + 30, y + 6, 8, playdate.BLACK)
+        disc(x + 30, y + 6, 6, playdate.WHITE)
+        line(x + 30, y + 6, x + 30 + px(5.0 * wave(w.dial)), y + 6 - px(5.0 * wave(w.dial + 0.25)), 2)
+    }
+}
+
+fn World.draw_cells(w: World, camera: i32, time: f32) needs { playdate.Graphics } {
+    for i in 0..w.cell_count {
+        let c = w.cells[i]
+        if c.taken { continue }
+        let x = c.column * 20 + 10 - camera
+        let y = c.row * 20 + 10 + px(2.0 * wave(time * 0.7 + c.column.to_f32() * 0.15))
+        disc(x, y, 8, playdate.BLACK)
+        disc(x, y, 6, playdate.Color.shade(11))
+        disc(x, y, 3, playdate.WHITE)
+    }
+}
+
+fn World.draw_viruses(w: World, camera: i32, time: f32) needs { playdate.Graphics } {
+    for i in 0..w.virus_count {
+        let v = w.viruses[i]
+        if !v.alive { continue }
+        let x = px(v.x) - camera
+        let y = px(v.y) + 1
+        for k in 0..8 {
+            let a = k.to_f32() / 8.0 + v.x * 0.01
+            let tx = x + px(11.0 * wave(a + 0.25))
+            let ty = y + px(10.0 * wave(a))
+            line(x, y, tx, ty, 2)
+            disc(tx, ty, 2, playdate.BLACK)
+        }
+        disc(x, y, 8, playdate.BLACK)
+        let look: i32 = if v.speed < 0.0 { -2 } else { 2 }
+        // It blinks now and then.
+        let open: i32 = if wave(time * 0.4 + i.to_f32() * 0.3) > 0.97 { 1 } else { 4 }
+        rect(x + look - 4, y - 3, 3, open, playdate.WHITE)
+        rect(x + look + 2, y - 3, 3, open, playdate.WHITE)
+    }
+}
+
+/// The player: a prickly disc that rolls as it goes, with a face that doesn't.
+fn draw_platelet(x: f32, y: f32, size: f32, roll: f32, stretch: f32, facing: f32) needs { playdate.Graphics } {
+    let rim: [i32; 32] = [0; 32]
+    let body: [i32; 32] = [0; 32]
+    for i in 0..16 {
+        let a = i.to_f32() / 16.0 + roll
+        let r = size * (if i % 2 == 0 { 1.1 } else { 0.85 })
+        let across = wave(a + 0.25) * (1.0 - stretch)
+        let along = wave(a) * (1.0 + stretch)
+        let grown = r + 2.5
+        rim[i * 2] = px(x + grown * across)
+        rim[i * 2 + 1] = px(y + grown * along)
+        body[i * 2] = px(x + r * across)
+        body[i * 2 + 1] = px(y + r * along)
+    }
+    playdate.Graphics.fill_polygon(rim, playdate.BLACK, .NonZero)
+    playdate.Graphics.fill_polygon(body, playdate.WHITE, .NonZero)
+    let eye = std.num.max(px(size * 0.2), 1)
+    for side in 0..2 {
+        let at = x + size * (0.25 * facing + (if side == 0 { -0.33 } else { 0.33 }))
+        rect(px(at) - eye / 2, px(y - size * 0.35), eye, eye * 2, playdate.BLACK)
+    }
+}
+
+fn World.draw_player(w: World, camera: i32) needs { playdate.Graphics } {
+    let x = w.x + WIDTH / 2.0 - camera.to_f32()
+    let y = w.y + HEIGHT / 2.0
+    match w.mode {
+        .Playing => {
+            let stretch = std.f32.clamp(std.f32.max(w.vy, -w.vy) * 0.03, 0.0, 0.2)
+            draw_platelet(x, y, 8.0, w.x / 56.0, if w.grounded { 0.0 } else { stretch }, w.facing)
+        }
+        .Burst => {
+            let t = w.mode_steps.to_f32()
+            for i in 0..10 {
+                let a = i.to_f32() / 10.0
+                let far = t * (if i % 2 == 0 { 2.2 } else { 1.4 })
+                let drop = t * t * 0.05
+                disc(px(x + far * wave(a + 0.25)), px(y + far * wave(a) + drop), px(5.0 - t * 0.12), playdate.BLACK)
+            }
+        }
+        // It's part of the clot now.
+        .Healed => {}
+    }
+}
+
+fn World.draw_hud(w: World, kit: Kit) needs { playdate.Graphics } {
+    let count = Line.new()
+    count.add_number(w.taken())
+    count.add('/')
+    count.add_number(w.cell_count.to_i32())
+    panel(4, 4, 66, 24)
+    disc(18, 16, 7, playdate.BLACK)
+    disc(18, 16, 5, playdate.Color.shade(11))
+    disc(18, 16, 2, playdate.WHITE)
+    let _ = kit.text(count.view(), 30, 8, .Left, false)
+    let time = Line.new()
+    time.add_time(w.steps)
+    panel(330, 4, 66, 24)
+    let _ = kit.text(time.view(), 363, 8, .Center, false)
+}
+
+/// Says how to play, until the player has.
+fn World.draw_hint(w: World, kit: Kit, docked: bool) needs { playdate.Graphics } {
+    let hint = if w.level == 0 && w.x < 160.0 && w.bursts == 0 { "Run with the D-pad, jump with A" }
+        else if w.level == 2 && w.wanted == 0.0 && w.x < 300.0 {
+            if docked { "Undock the crank, or press up" } else { "Turn the crank" }
+        } else { return }
+    panel(72, 34, 256, 26)
+    let _ = kit.text(hint, 200, 39, .Center, false)
+}
+
+fn World.draw_result(w: World, kit: Kit) needs { playdate.Graphics } {
+    if w.mode != Mode.Healed || w.mode_steps < 40 { return }
+    panel(90, 48, 220, 104)
+    let _ = kit.text(if w.level + 1 == LEVELS { "All healed!" } else { "Wound closed" }, 200, 56, .Center, true)
+    let score = Line.new()
+    score.add_time(w.steps)
+    let _ = kit.text(score.view(), 192, 92, .Right, false)
+    let best = Line.new()
+    best.add_time(kit.best[w.level])
+    let width = kit.text("Best ", 208, 92, .Left, false)
+    let _ = kit.text(best.view(), 208 + width, 92, .Left, false)
+    let _ = kit.text(if w.taken() == w.cell_count.to_i32() { "Every red cell saved!" } else { "Some red cells are lost" }, 200, 110, .Center, false)
+    let _ = kit.text("A to go on", 200, 129, .Center, false)
+}
+
+pub fn World.draw(w: World, kit: Kit, camera: f32, time: f32, docked: bool) needs { playdate.Graphics } {
+    let left = px(camera)
+    draw_backdrop(camera, time)
+    w.draw_lifts(left)
+    w.draw_tiles(left, time)
+    w.draw_cells(left, time)
+    w.draw_viruses(left, time)
+    w.draw_player(left)
+    w.draw_hud(kit)
+    w.draw_hint(kit, docked)
+    w.draw_result(kit)
+}
+
+pub fn draw_title(kit: Kit, level: u64, time: f32) needs { playdate.Graphics } {
+    draw_backdrop(time * 60.0, time)
+    rect(0, 196, 400, 44, playdate.Color.shade(3))
+    rect(0, 196, 400, 6, playdate.BLACK)
+    rect(0, 198, 400, 2, playdate.WHITE)
+    let hop = wave(time * 0.8)
+    draw_platelet(74.0, 166.0 - 26.0 * std.f32.max(hop, -hop), 25.0, time * 0.5, 0.0, 1.0)
+    panel(112, 26, 176, 42)
+    let _ = kit.text("Platelet", 200, 33, .Center, true)
+
+    panel(120, 100, 256, 74)
+    let name = Line.new()
+    name.add_number(level.to_i32() + 1)
+    let _ = kit.text(name.view(), 134, 108, .Left, true)
+    let _ = kit.text(level_name(level), 160, 113, .Left, false)
+    if kit.best[level] > 0 {
+        let best = Line.new()
+        best.add_time(kit.best[level])
+        let width = kit.text("Best ", 160, 131, .Left, false)
+        let _ = kit.text(best.view(), 160 + width, 131, .Left, false)
+    }
+    let _ = kit.text("A to start", 160, 150, .Left, false)
+    // Arrows to the levels on either side.
+    if level > 0 {
+        let points: [i32; 6] = [106, 137, 116, 128, 116, 146]
+        playdate.Graphics.fill_polygon(points, playdate.BLACK, .NonZero)
+    }
+    if level + 1 < kit.open {
+        let points: [i32; 6] = [390, 137, 380, 128, 380, 146]
+        playdate.Graphics.fill_polygon(points, playdate.BLACK, .NonZero)
+    }
+}

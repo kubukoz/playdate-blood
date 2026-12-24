@@ -1,0 +1,5 @@
+Package {
+    name: "platelet-route"
+    entry: "platelet_route.main"
+    deps: [Dep { name: "platelet", source: .Path { path: "../.." }, allow_ffi: true }]
+}

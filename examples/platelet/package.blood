@@ -1,0 +1,7 @@
+Package {
+    name: "platelet"
+    version: "0.1.0"
+    entry: "platelet.main"
+    deps: [Dep { name: "playdate", source: .Path { path: "../../playdate" }, allow_ffi: true }]
+    ffi: Ffi { symbols: ["pd_game_*", "platelet_on_menu"] }
+}

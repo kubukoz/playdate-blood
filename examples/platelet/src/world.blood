@@ -1,0 +1,397 @@
+namespace platelet
+
+/// The game advances in steps of a fiftieth of a second, so a run depends only on its inputs.
+/// Distances are in pixels, and speeds in pixels a step.
+pub const STEP_SECONDS: f32 = 0.02
+pub const TILE: f32 = 20.0
+/// The player's box.
+pub const WIDTH: f32 = 14.0
+pub const HEIGHT: f32 = 16.0
+/// How far a platform goes, and how wide it is.
+pub const TRAVEL: f32 = 100.0
+pub const PLATFORM: f32 = 60.0
+
+pub const MAX_CELLS: u64 = 12
+pub const MAX_VIRUSES: u64 = 6
+pub const MAX_LIFTS: u64 = 4
+
+const RUN: f32 = 2.6
+const GRAVITY: f32 = 0.32
+const JUMP: f32 = 6.6
+const SPRING: f32 = 9.2
+const FALL: f32 = 7.0
+/// A jump still works this many steps after walking off an edge, or when pressed this early.
+const GRACE: i32 = 5
+/// How long a burst lasts, in steps.
+pub const BURST: i32 = 35
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Mode { Playing, Burst, Healed }
+
+@repr(C) @derive(Copy)
+pub struct Cell { pub column: i32, pub row: i32, pub taken: bool }
+
+@repr(C) @derive(Copy)
+pub struct Virus { pub x: f32, pub y: f32, pub speed: f32, pub alive: bool }
+
+/// A platform that the crank moves by `dx`, `dy` in all.
+@repr(C) @derive(Copy)
+pub struct Lift { pub x: f32, pub y: f32, pub dx: f32, pub dy: f32 }
+
+@derive(Copy)
+pub struct Input {
+    /// -1, 0 or 1.
+    pub run: f32
+    /// Whether the button is down.
+    pub jump: bool
+    /// How much to move the platforms, where 1 is all the way.
+    pub turn: f32
+}
+
+/// What happened in a step, for the sounds.
+@repr(C) @derive(Copy)
+pub struct Events {
+    pub jumped: bool
+    pub sprung: bool
+    pub took: bool
+    pub stomped: bool
+    pub burst: bool
+    pub checked: bool
+    pub healed: bool
+}
+
+pub const QUIET: Events = Events {
+    jumped: false, sprung: false, took: false, stomped: false, burst: false, checked: false, healed: false
+}
+
+@repr(C) @derive(Copy)
+pub struct World {
+    pub level: u64
+    pub mode: Mode
+    /// Steps in this mode, and in this level.
+    pub mode_steps: i32
+    pub steps: i32
+    pub bursts: i32
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub facing: f32
+    pub grounded: bool
+    /// In a jump that letting go of the button cuts short.
+    pub rising: bool
+    pub was_jump: bool
+    /// Steps left in which to jump after leaving the ground, and to use an early press.
+    pub coyote: i32
+    pub early: i32
+    /// The lift the player stands on, or -1.
+    pub riding: i32
+    pub home_x: f32
+    pub home_y: f32
+    /// Where the platforms are, from 0 to 1, and where the crank wants them.
+    pub dial: f32
+    pub wanted: f32
+    pub cells: [Cell; 12]
+    pub cell_count: u64
+    pub viruses: [Virus; 6]
+    pub virus_count: u64
+    pub lifts: [Lift; 4]
+    pub lift_count: u64
+    pub events: Events
+}
+
+pub fn World.new(level: u64) -> World {
+    let w = World {
+        level, mode: Mode.Playing, mode_steps: 0, steps: 0, bursts: 0
+        x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, facing: 1.0
+        grounded: false, rising: false, was_jump: true, coyote: 0, early: 0, riding: -1
+        home_x: 0.0, home_y: 0.0, dial: 0.0, wanted: 0.0
+        cells: [Cell { column: 0, row: 0, taken: true }; 12], cell_count: 0
+        viruses: [Virus { x: 0.0, y: 0.0, speed: 0.0, alive: false }; 6], virus_count: 0
+        lifts: [Lift { x: 0.0, y: 0.0, dx: 0.0, dy: 0.0 }; 4], lift_count: 0
+        events: QUIET
+    }
+    for row in 0..ROWS {
+        for column in 0..level_width(level) {
+            let x = column.to_f32() * TILE
+            let y = row.to_f32() * TILE
+            match tile(level, column, row) {
+                'P' => {
+                    w.home_x = x + 3.0
+                    w.home_y = y + TILE - HEIGHT
+                }
+                'o' => {
+                    w.cells[w.cell_count] = Cell { column, row, taken: false }
+                    w.cell_count += 1
+                }
+                'L' => w.add_lift(x, y, 0.0, -TRAVEL)
+                'l' => w.add_lift(x, y, 0.0, TRAVEL)
+                'M' => w.add_lift(x, y, TRAVEL, 0.0)
+                'm' => w.add_lift(x, y, -TRAVEL, 0.0)
+                _ => {}
+            }
+        }
+    }
+    w.respawn()
+    w
+}
+
+fn World.add_lift(mut w: World, x: f32, y: f32, dx: f32, dy: f32) {
+    w.lifts[w.lift_count] = Lift { x, y, dx, dy }
+    w.lift_count += 1
+}
+
+/// Back to the last checkpoint. Viruses return, and red cells stay saved.
+fn World.respawn(mut w: World) {
+    w.mode = Mode.Playing
+    w.mode_steps = 0
+    w.x = w.home_x
+    w.y = w.home_y
+    w.vx = 0.0
+    w.vy = 0.0
+    w.facing = 1.0
+    w.riding = -1
+    w.coyote = 0
+    w.early = 0
+    w.dial = 0.0
+    w.wanted = 0.0
+    w.virus_count = 0
+    for row in 0..ROWS {
+        for column in 0..level_width(w.level) {
+            if tile(w.level, column, row) == 'v' {
+                w.viruses[w.virus_count] = Virus {
+                    x: column.to_f32() * TILE + 10.0, y: row.to_f32() * TILE + 10.0, speed: -0.8, alive: true
+                }
+                w.virus_count += 1
+            }
+        }
+    }
+}
+
+pub fn World.taken(w: World) -> i32 {
+    let n: i32 = 0
+    for i in 0..w.cell_count {
+        if w.cells[i].taken { n += 1 }
+    }
+    n
+}
+
+pub fn index(at: f32) -> i32 { std.f32.floor(at / TILE).to_i32() }
+
+fn solid(level: u64, column: i32, row: i32) -> bool { tile(level, column, row) == '#' }
+
+/// Whether the player's box is in something solid.
+fn World.stuck(w: World) -> bool {
+    for row in index(w.y)..index(w.y + HEIGHT - 0.01) + 1 {
+        for column in index(w.x)..index(w.x + WIDTH - 0.01) + 1 {
+            if solid(w.level, column, row) { return true }
+        }
+    }
+    false
+}
+
+fn World.move_across(mut w: World, by: f32) {
+    w.x += by
+    if !w.stuck() { return }
+    w.x = if by > 0.0 { index(w.x + WIDTH - 0.01).to_f32() * TILE - WIDTH } else { index(w.x).to_f32() * TILE + TILE }
+    w.vx = 0.0
+}
+
+pub fn Lift.x_at(l: Lift, dial: f32) -> f32 { l.x + l.dx * dial }
+pub fn Lift.y_at(l: Lift, dial: f32) -> f32 { l.y + l.dy * dial }
+
+fn World.land(mut w: World, top: f32) {
+    w.y = top - HEIGHT
+    w.vy = 0.0
+    w.grounded = true
+    w.rising = false
+}
+
+/// Moves up or down by the player's speed. Platforms were at `dial_before` when the step began.
+fn World.move_along(mut w: World, dial_before: f32) {
+    let feet = w.y + HEIGHT
+    w.y += w.vy
+    w.grounded = false
+    w.riding = -1
+    if w.stuck() {
+        if w.vy > 0.0 {
+            w.land(index(w.y + HEIGHT - 0.01).to_f32() * TILE)
+        } else {
+            w.y = index(w.y).to_f32() * TILE + TILE
+            w.vy = 0.0
+            w.rising = false
+        }
+        return
+    }
+    if w.vy < 0.0 { return }
+    let row = index(w.y + HEIGHT - 0.01)
+    let top = row.to_f32() * TILE
+    if feet <= top + 0.01 {
+        for column in index(w.x)..index(w.x + WIDTH - 0.01) + 1 {
+            if tile(w.level, column, row) == '-' {
+                w.land(top)
+                return
+            }
+        }
+    }
+    for i in 0..w.lift_count {
+        let l = w.lifts[i]
+        let left = l.x_at(w.dial)
+        let now = l.y_at(w.dial)
+        // The step's own fall is added because a lift on its way down has already carried the player.
+        let above = feet <= std.f32.max(l.y_at(dial_before), now) + 0.01
+        if above && w.y + HEIGHT >= now && w.x + WIDTH > left && w.x < left + PLATFORM {
+            w.land(now)
+            w.riding = i.to_i32()
+            return
+        }
+    }
+}
+
+/// Moves the platforms towards where the crank wants them, and whoever stands on one along with it.
+fn World.move_lifts(mut w: World, turn: f32) {
+    w.wanted = std.f32.clamp(w.wanted + turn, 0.0, 1.0)
+    let before = w.dial
+    w.dial += std.f32.clamp(w.wanted - w.dial, -0.03, 0.03)
+    if w.riding < 0 { return }
+    let l = w.lifts[w.riding.to_u64()]
+    let speed = w.vx
+    w.move_across(l.dx * (w.dial - before))
+    w.vx = speed
+    let y = w.y
+    w.y += l.dy * (w.dial - before)
+    // A ceiling stops the player, and the lift goes on without them.
+    if w.stuck() { w.y = y }
+}
+
+fn World.run(mut w: World, input: Input) {
+    let grip: f32 = if w.grounded { 0.4 } else { 0.25 }
+    w.vx += std.f32.clamp(input.run * RUN - w.vx, -grip, grip)
+    if input.run != 0.0 { w.facing = input.run }
+
+    w.coyote = if w.grounded { GRACE } else { std.num.max(w.coyote - 1, 0) }
+    w.early = if input.jump && !w.was_jump { GRACE } else { std.num.max(w.early - 1, 0) }
+    w.was_jump = input.jump
+    if w.early > 0 && w.coyote > 0 {
+        w.vy = -JUMP
+        w.rising = true
+        w.early = 0
+        w.coyote = 0
+        w.events.jumped = true
+    }
+    if w.rising && !input.jump && w.vy < -2.0 {
+        w.vy = -2.0
+        w.rising = false
+    }
+    w.vy = std.f32.min(w.vy + GRAVITY, FALL)
+}
+
+/// Whether the player's box overlaps the one from `left`, `top` to `right`, `bottom`.
+fn World.touches(w: World, left: f32, top: f32, right: f32, bottom: f32) -> bool {
+    w.x < right && w.x + WIDTH > left && w.y < bottom && w.y + HEIGHT > top
+}
+
+fn World.burst(mut w: World) {
+    if w.mode != Mode.Playing { return }
+    w.mode = Mode.Burst
+    w.mode_steps = 0
+    w.bursts += 1
+    w.events.burst = true
+}
+
+fn World.touch_tiles(mut w: World) {
+    for row in index(w.y)..index(w.y + HEIGHT - 0.01) + 1 {
+        for column in index(w.x)..index(w.x + WIDTH - 0.01) + 1 {
+            let x = column.to_f32() * TILE
+            let y = row.to_f32() * TILE
+            match tile(w.level, column, row) {
+                '^' => {
+                    if w.touches(x + 4.0, y + 9.0, x + 16.0, y + TILE) { w.burst() }
+                }
+                's' => {
+                    if w.vy >= 0.0 && w.touches(x + 1.0, y + 10.0, x + 19.0, y + TILE) {
+                        w.vy = -SPRING
+                        w.rising = false
+                        w.grounded = false
+                        w.events.sprung = true
+                    }
+                }
+                'C' => {
+                    if w.home_x < x {
+                        w.home_x = x + 3.0
+                        w.home_y = y + TILE - HEIGHT
+                        w.events.checked = true
+                    }
+                }
+                'W' => {
+                    if w.mode == Mode.Playing {
+                        w.mode = Mode.Healed
+                        w.mode_steps = 0
+                        w.events.healed = true
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for i in 0..w.cell_count {
+        let c = w.cells[i]
+        let x = c.column.to_f32() * TILE
+        let y = c.row.to_f32() * TILE
+        if !c.taken && w.touches(x + 1.0, y + 1.0, x + 19.0, y + 19.0) {
+            w.cells[i].taken = true
+            w.events.took = true
+        }
+    }
+}
+
+/// Viruses walk to and fro, and turn at walls, edges, plaque and springs.
+fn World.move_viruses(mut w: World, jump: bool) {
+    for i in 0..w.virus_count {
+        let v = w.viruses[i]
+        if !v.alive { continue }
+        let ahead = index(v.x + (if v.speed < 0.0 { -10.0 } else { 10.0 }) + v.speed)
+        let row = index(v.y)
+        let next = tile(w.level, ahead, row)
+        let floor = tile(w.level, ahead, row + 1)
+        if next == '#' || next == '^' || next == 's' || (floor != '#' && floor != '-') {
+            v.speed = -v.speed
+        } else {
+            v.x += v.speed
+        }
+        if w.mode == Mode.Playing && w.touches(v.x - 8.0, v.y - 7.0, v.x + 8.0, v.y + 10.0) {
+            if w.vy > 0.0 && w.y + HEIGHT < v.y + 4.0 {
+                v.alive = false
+                w.vy = if jump { -JUMP } else { -4.0 }
+                w.rising = false
+                w.events.stomped = true
+            } else {
+                w.burst()
+            }
+        }
+        w.viruses[i] = v
+    }
+}
+
+/// Advances the game by one step.
+pub fn World.step(mut w: World, input: Input) {
+    w.events = QUIET
+    w.mode_steps += 1
+    match w.mode {
+        .Playing => {
+            w.steps += 1
+            let dial_before = w.dial
+            w.move_lifts(input.turn)
+            w.run(input)
+            w.move_across(w.vx)
+            w.move_along(dial_before)
+            w.move_viruses(input.jump)
+            w.touch_tiles()
+            if w.y > 250.0 { w.burst() }
+        }
+        .Burst => {
+            if w.mode_steps >= BURST { w.respawn() }
+        }
+        .Healed => {}
+    }
+}

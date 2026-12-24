@@ -1,0 +1,67 @@
+namespace platelet
+
+// A bouncy tune in A minor at 126 beats a minute, with four steps to a beat. Times are in samples,
+// 44,100 a second, by the console's audio clock.
+
+const STEP: u32 = 5250
+/// How far ahead notes are scheduled: longer than a frame, shorter than a step.
+const AHEAD: u32 = 2646
+
+/// The bass note of each bar, as MIDI notes: Am, F, C, G, then Am, F, Dm, E.
+const ROOTS: [i32; 8] = [45, 41, 48, 43, 45, 41, 38, 40]
+/// Two notes for each beat of the tune, and 0 for a rest.
+const TUNE: [i32; 64] = [
+    69, 0, 72, 76, 0, 74, 72, 0
+    69, 0, 72, 77, 0, 76, 72, 0
+    67, 0, 72, 76, 0, 79, 76, 0
+    74, 71, 0, 74, 0, 67, 71, 0
+    69, 0, 72, 76, 0, 81, 79, 76
+    77, 0, 76, 72, 0, 69, 72, 0
+    74, 0, 77, 81, 0, 77, 74, 0
+    76, 0, 80, 0, 83, 0, 80, 76
+]
+
+@repr(C)
+pub struct Music {
+    /// The next step to schedule, and when it's due.
+    pub next: u32
+    pub at: u32
+    pub bass: playdate.Synth
+    pub lead: playdate.Synth
+    pub hat: playdate.Synth
+}
+
+pub fn Music.new() -> Music needs { playdate.Synths } {
+    Music {
+        next: 0, at: 0
+        bass: new_synth(.Triangle, 0.12, 0.5)
+        lead: new_synth(.Square, 0.12, 0.25)
+        hat: new_synth(.Noise, 0.03, 0.0)
+    }
+}
+
+/// Plays what's due. Call it every frame.
+@overflow(wrap)
+pub fn Music.play(mut m: Music, title: bool) needs { playdate.Synths, playdate.Sound } {
+    let now = playdate.Sound.time()
+    // After a pause, go on from here instead of catching up.
+    if m.at - now + STEP > STEP * 2 + AHEAD { m.at = now }
+    // Adding a step keeps this positive when it's a little late.
+    if m.at - now + STEP > STEP + AHEAD { return }
+    let place = (m.next % 16).to_u64()
+    let bar = (m.next / 16 % 8).to_u64()
+    if place % 4 != 1 && place % 4 != 3 {
+        let octave: i32 = if place % 4 == 2 { 12 } else { 0 }
+        playdate.Synths.play_midi_note(m.bass, (ROOTS[bar] + octave).to_f32(), 0.4, 0.09, m.at)
+    }
+    // The title has only the bass, and the tune rests for every third round.
+    if !title {
+        if place % 4 == 2 { playdate.Synths.play_note(m.hat, 5000.0, 0.12, 0.03, m.at) }
+        if place % 2 == 0 && m.next / 128 % 3 != 2 {
+            let note = TUNE[bar * 8 + place / 2]
+            if note > 0 { playdate.Synths.play_midi_note(m.lead, note.to_f32(), 0.1, 0.1, m.at) }
+        }
+    }
+    m.next += 1
+    m.at += STEP
+}

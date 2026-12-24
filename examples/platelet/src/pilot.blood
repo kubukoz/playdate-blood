@@ -1,0 +1,24 @@
+namespace platelet
+
+/// Steps for which the pilot holds each input.
+pub const HOLD: i32 = 6
+pub const INPUTS: u8 = 10
+
+/// The pilot runs at this much of full speed, so every jump it makes leaves a player some room.
+const SLOW: f32 = 0.8
+
+/// The inputs that the pilot chooses from. A route is a string of these.
+pub fn pilot_input(n: u8) -> Input {
+    match n {
+        0 => Input { run: SLOW, jump: false, turn: 0.0 }
+        1 => Input { run: SLOW, jump: true, turn: 0.0 }
+        2 => Input { run: 0.0, jump: false, turn: 0.0 }
+        3 => Input { run: 0.0, jump: true, turn: 0.0 }
+        4 => Input { run: -SLOW, jump: false, turn: 0.0 }
+        5 => Input { run: -SLOW, jump: true, turn: 0.0 }
+        6 => Input { run: 0.0, jump: false, turn: 0.03 }
+        7 => Input { run: 0.0, jump: false, turn: -0.03 }
+        8 => Input { run: SLOW, jump: true, turn: 0.03 }
+        _ => Input { run: SLOW, jump: true, turn: -0.03 }
+    }
+}

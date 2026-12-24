@@ -1,0 +1,30 @@
+namespace platelet
+
+const STILL: Input = Input { run: 0.0, jump: false, turn: 0.0 }
+const RIGHT: Input = Input { run: 1.0, jump: false, turn: 0.0 }
+
+/// Finishes a level, then goes for each red cell that the way there didn't touch.
+fn check_level(level: u64) needs { std.test.Asserts } {
+    let seen: [bool; 12] = [false; 12]
+    try { let _ = finish_route(level, mut seen)? } catch {
+        Lost { column } => { std.test.fail_msg("there's no way past column $column") }
+    }
+    let w = World.new(level)
+    for i in 0..w.cell_count {
+        if seen[i] { continue }
+        let c = w.cells[i]
+        let x = c.column.to_f32() * TILE
+        let y = c.row.to_f32() * TILE
+        try { let _ = find_route(level, x, y, .Some(i), 200, mut seen)? } catch {
+            Lost { column } => {
+                std.test.fail_msg("there's no way to the red cell at ${c.column}, ${c.row}, past column $column")
+            }
+        }
+    }
+}
+
+test "level 1 can be finished with every red cell" { check_level(0) }
+test "level 2 can be finished with every red cell" { check_level(1) }
+test "level 3 can be finished with every red cell" { check_level(2) }
+test "level 4 can be finished with every red cell" { check_level(3) }
+test "level 5 can be finished with every red cell" { check_level(4) }

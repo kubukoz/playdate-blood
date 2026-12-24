@@ -1,0 +1,76 @@
+namespace platelet
+
+// Finds ways through the levels, for the tests and tools/route. The game doesn't use this, so it
+// isn't in the build.
+
+/// There's no way, or the search missed it. It got as near as this column.
+pub struct Lost { pub column: i32 }
+
+priv struct Node { world: World, route: str }
+
+/// Everything the search needs to tell two states apart.
+priv fn World.key(w: World) -> u64 {
+    let x = index(w.x * 2.5).to_u64()
+    let y = index(std.f32.max(w.y, 0.0) * 2.5).to_u64()
+    let vx = (w.vx + 3.0).to_i32().to_u64()
+    let vy = ((w.vy + 10.0) / 2.0).to_i32().to_u64()
+    let dial = (w.dial * 6.0).to_i32().to_u64()
+    let flags: u64 = (if w.grounded { 1 } else { 0 }) + (if w.was_jump { 2 } else { 0 })
+    ((((x * 64 + y) * 8 + vx) * 16 + vy) * 8 + dial) * 4 + flags
+}
+
+/// Roughly where the player and the platforms are.
+priv fn World.spot(w: World) -> u64 {
+    let x = index(w.x).to_u64()
+    let y = index(std.f32.max(w.y, 0.0)).to_u64()
+    (x * 16 + y) * 8 + (w.dial * 4.0).to_i32().to_u64()
+}
+
+/// Finds inputs that get the player to a place without bursting, keeping the `beam` states nearest to
+/// it after every round. Notes in `seen` the red cells that any of them took.
+pub fn find_route(level: u64, to_x: f32, to_y: f32, cell: Option<u64>, beam: u64, mut seen: [bool; 12]) -> str fails { Lost } {
+    let layer: Vec<Node> = [Node { world: World.new(level), route: "" }]
+    let visited: Set<u64> = Set.new()
+    for _ in 0..400 {
+        let next: Vec<Node> = []
+        for node in layer {
+            for n in 0..INPUTS {
+                let w = node.world
+                for _ in 0..HOLD { w.step(pilot_input(n)) }
+                if w.mode == Mode.Burst || w.bursts > 0 { continue }
+                for i in 0..w.cell_count {
+                    if w.cells[i].taken { seen[i] = true }
+                }
+                let done = if cell is .Some(i) { w.cells[i].taken } else { w.mode == Mode.Healed }
+                if done { return "${node.route}${n}" }
+                if w.mode == Mode.Healed || !visited.insert(w.key()) { continue }
+                next.push(Node { world: w, route: "${node.route}${n}" })
+            }
+        }
+        if next.is_empty() { break }
+        next.sort_by { a, b =>
+            let da = abs(a.world.x - to_x) + abs(a.world.y - to_y) * 0.3
+            let db = abs(b.world.x - to_x) + abs(b.world.y - to_y) * 0.3
+            if da < db { .Less } else if da > db { .Greater } else { .Equal }
+        }
+        // A few from each spot, or a crowd at the foot of a wall would leave no room for others.
+        let crowd: Map<u64, u64> = Map.new()
+        layer = []
+        for node in next {
+            if layer.len() >= beam { break }
+            let spot = node.world.spot()
+            let there = crowd.get_cloned(spot) ?? 0
+            if there >= 4 { continue }
+            crowd.insert(spot, there + 1)
+            layer.push(Node { world: node.world, route: node.route.clone() })
+        }
+    }
+    fail Lost { column: index(layer[0].world.x) }
+}
+
+priv fn abs(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+
+/// Finds inputs that finish a level.
+pub fn finish_route(level: u64, mut seen: [bool; 12]) -> str fails { Lost } {
+    find_route(level, level_width(level).to_f32() * TILE, 180.0, .None, 200, mut seen)?
+}
