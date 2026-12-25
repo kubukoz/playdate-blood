@@ -48,7 +48,8 @@ pub fn start(mut game: Game) needs { playdate.Api, Callbacks } {
         game.auto = true
         // Time is simulated on autopilot, so go as fast as possible.
         playdate.Display.set_refresh_rate(0.0)
-        game.begin(World.new(seed[0].to_u32()))
+        game.timeline.moments[0].begin(seed[0].to_u32())
+        game.begin()
         return
     }
     playdate.Display.set_refresh_rate(30.0)
@@ -65,7 +66,8 @@ pub fn update(mut game: Game) -> bool needs { playdate.Api } {
     }
     if playdate.Memory.global(MENU) != 0 {
         playdate.Memory.set_global(MENU, 0)
-        game.begin(new_world())
+        game.timeline.moments[0].begin(new_seed())
+        game.begin()
     }
     let b = playdate.buttons()
     // Read it every time, or what it did on the title would count later.
@@ -81,39 +83,38 @@ pub fn event(mut game: Game, kind: u32, _arg: u32) needs { playdate.Files } {
     if leaving && !game.title && !game.auto { game.save() }
 }
 
-priv fn new_world() -> World needs { playdate.System } {
+priv fn new_seed() -> u32 needs { playdate.System } {
     let fraction: u32 = 0
     let seconds = playdate.System.seconds_since_epoch(mut fraction)
-    World.new(seconds ^ fraction << 20)
+    seconds ^ fraction << 20
 }
 
 /// Keeps the run for next time, or forgets it once it's over.
 fn Game.save(mut g: Game) needs { playdate.Files } {
-    let w = g.timeline.latest()
-    if w.mode == Mode.Playing {
-        let _ = playdate.write_file("run", encode(w, g.timeline.spent))
+    if g.timeline.latest().mode == Mode.Playing {
+        let _ = playdate.write_file("run", encode(g.timeline.latest(), g.timeline.spent))
     } else {
         let _ = playdate.Files.unlink("run", false)
     }
 }
 
-fn Game.load(mut g: Game) -> Option<World> needs { playdate.Files } {
+/// Puts the saved run at the start of the timeline, if there's one.
+fn Game.load(mut g: Game) -> bool needs { playdate.Files } {
     let bytes: [u8; 451] = [0; 451]
-    if playdate.read_file("run", mut bytes) != .Some(SAVE_SIZE) { return .None }
-    try { .Some(decode(bytes)?) } catch { BadSave {} => .None }
+    if playdate.read_file("run", mut bytes) != .Some(SAVE_SIZE) { return false }
+    try {
+        decode(mut g.timeline.moments[0], bytes)?
+        true
+    } catch { BadSave {} => false }
 }
 
 fn Game.open_title(mut g: Game) needs { playdate.Api } {
     g.title = true
-    g.saved = false
-    let w = new_world()
-    if g.load() is .Some(run) {
-        g.saved = true
-        w = run
-    }
-    g.timeline.restart(w, 0)
-    g.stage.show(w, w)
-    g.stage.draw_bar(g.kit, w, g.timeline.left(), 0)
+    g.saved = g.load()
+    if !g.saved { g.timeline.moments[0].begin(new_seed()) }
+    g.timeline.restart()
+    g.stage.jump(g.timeline.now())
+    g.stage.draw_bar(g.kit, g.timeline.now(), g.timeline.left(), 0)
     let best = Line.new()
     if g.kit.quickest > 0 {
         best.add("Quickest way out: ")
@@ -128,18 +129,24 @@ fn Game.open_title(mut g: Game) needs { playdate.Api } {
     g.stage.show_card(g.kit, "Bone Marrow", best.view(), "A waits, and the crank undoes", choice)
 }
 
-fn Game.begin(mut g: Game, w: World) needs { playdate.Api } {
+/// Starts playing from `moments[0]`.
+fn Game.begin(mut g: Game) needs { playdate.Api } {
     g.title = false
     g.cranked = 0.0
     g.held = 0
-    g.timeline.restart(w, 0)
+    g.timeline.restart()
     g.stage.hide_card()
-    g.stage.show(w, w)
-    g.stage.draw_bar(g.kit, w, g.timeline.left(), 0)
+    g.stage.jump(g.timeline.now())
+    g.stage.draw_bar(g.kit, g.timeline.now(), g.timeline.left(), 0)
 }
 
 fn Game.choose(mut g: Game, b: playdate.ButtonState) needs { playdate.Api } {
-    if b.pushed.has(playdate.A) { g.begin(g.timeline.now()) } else if b.pushed.has(playdate.B) && g.saved { g.begin(new_world()) }
+    if b.pushed.has(playdate.A) {
+        g.begin()
+    } else if b.pushed.has(playdate.B) && g.saved {
+        g.timeline.moments[0].begin(new_seed())
+        g.begin()
+    }
 }
 
 fn Game.play(mut g: Game, b: playdate.ButtonState, change: f32) needs { playdate.Api } {
@@ -183,34 +190,34 @@ priv fn direction(b: playdate.Buttons) -> Option<Action> {
 }
 
 fn Game.act(mut g: Game, a: Action) needs { playdate.Api } {
-    let before = g.timeline.now()
     if !g.timeline.act(a) { return }
-    let now = g.timeline.now()
-    g.arrive(before)
-    g.kit.play(now)
+    g.arrive()
+    g.kit.play(g.timeline.now())
     if g.auto { return }
-    if now.mode != Mode.Playing { g.kit.finish(now) }
-    if now.events.descended || now.mode != Mode.Playing { g.save() }
+    let over = g.timeline.now().mode != Mode.Playing
+    if over { g.kit.finish(g.timeline.now()) }
+    if over || g.timeline.now().events.descended { g.save() }
 }
 
 /// Goes a turn back or forward, if there's one.
 fn Game.look(mut g: Game, back: bool) needs { playdate.Api } {
-    let before = g.timeline.now()
     let moved = if back { g.timeline.rewind() } else { g.timeline.forward() }
     if !moved { return }
-    g.arrive(before)
+    g.arrive()
     g.kit.tick(g.timeline.back())
 }
 
 /// Shows where the timeline is now.
-fn Game.arrive(mut g: Game, before: World) needs { playdate.Api } {
-    let w = g.timeline.now()
+fn Game.arrive(mut g: Game) needs { playdate.Api } {
     let left = g.timeline.left()
-    g.stage.show(before, w)
-    g.stage.draw_bar(g.kit, w, left, g.timeline.back())
-    match w.mode {
+    let was_over = g.stage.to.mode != Mode.Playing
+    let floor = g.timeline.now().floor
+    let turn = g.timeline.now().turn
+    g.stage.show(g.timeline.now())
+    g.stage.draw_bar(g.kit, g.timeline.now(), left, g.timeline.back())
+    match g.timeline.now().mode {
         .Playing => {
-            if before.mode != Mode.Playing { g.stage.hide_card() }
+            if was_over { g.stage.hide_card() }
         }
         .Dead => {
             let undo = Line.new()
@@ -222,15 +229,15 @@ fn Game.arrive(mut g: Game, before: World) needs { playdate.Api } {
             }
             let place = Line.new()
             place.add("Floor ")
-            place.add_number(w.floor)
+            place.add_number(floor)
             place.add(", after ")
-            place.add_turns(w.turn)
+            place.add_turns(turn)
             g.stage.show_card(g.kit, "You came apart", place.view(), undo.view(), "A  start over")
         }
         .Won => {
             let turns = Line.new()
             turns.add("Out of the bone in ")
-            turns.add_turns(w.turn)
+            turns.add_turns(turn)
             g.stage.show_card(g.kit, "Into the blood", turns.view(), "", "A  once more")
         }
     }
@@ -244,13 +251,12 @@ fn Game.fly(mut g: Game) needs { playdate.Api } {
         if g.looking_back >= 10 { g.look(true) }
         return
     }
-    let w = g.timeline.now()
-    if w.turn == 45 && g.timeline.spent == 0 {
+    if g.timeline.now().turn == 45 && g.timeline.spent == 0 {
         // Five turns back, and a moment to look.
         g.looking_back = 15
         return
     }
-    g.act(w.advise())
+    g.act(g.timeline.now().advise())
 }
 
 /// Never runs. A device build keeps only what `main` reaches, so this reaches every export.

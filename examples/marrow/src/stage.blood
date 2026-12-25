@@ -101,11 +101,19 @@ fn World.picture(w: World, x: i32, y: i32) -> u16 {
     }
 }
 
-/// Goes from one moment to the next, or the one before, or to somewhere else altogether.
-pub fn Stage.show(mut s: Stage, from: World, to: World) needs { playdate.Api } {
-    s.from = from
+/// Shows a moment at once.
+pub fn Stage.jump(mut s: Stage, to: World) needs { playdate.Api } {
     s.to = to
-    s.frames = if from.floor == to.floor { MOVE } else { 0 }
+    s.show(to)
+    s.frames = 0
+    s.place()
+}
+
+/// Goes from the moment that's shown to the next, or the one before.
+pub fn Stage.show(mut s: Stage, to: World) needs { playdate.Api } {
+    s.from = s.to
+    s.to = to
+    s.frames = if s.from.floor == to.floor { MOVE } else { 0 }
     let pictures: [u16; 350] = [0; 350]
     for y in 0..HIGH {
         for x in 0..WIDE { pictures[at(x, y)] = to.picture(x, y) }
@@ -132,18 +140,16 @@ fn between(a: i32, b: i32, t: f32) -> f32 { a.to_f32() + (b - a).to_f32() * t }
 
 /// Puts everyone where they are in this frame.
 fn Stage.place(mut s: Stage) needs { playdate.Sprites, playdate.Graphics } {
-    let from = s.from
-    let to = s.to
     let t = 1.0 - s.frames.to_f32() / MOVE.to_f32()
     // Whoever strikes jumps at the other and back, but not when time runs backwards.
-    let jump: f32 = if to.turn > from.turn { 2.0 * t * (1.0 - t) } else { 0.0 }
-    let x = between(from.x, to.x, t) + to.strike_x.to_f32() * jump
-    let y = between(from.y, to.y, t) + to.strike_y.to_f32() * jump
-    let hurt = to.mode == Mode.Dead || s.frames > 0 && jump > 0.0 && to.events.hurt
+    let jump: f32 = if s.to.turn > s.from.turn { 2.0 * t * (1.0 - t) } else { 0.0 }
+    let x = between(s.from.x, s.to.x, t) + s.to.strike_x.to_f32() * jump
+    let y = between(s.from.y, s.to.y, t) + s.to.strike_y.to_f32() * jump
+    let hurt = s.to.mode == Mode.Dead || s.frames > 0 && jump > 0.0 && s.to.events.hurt
     s.put(s.hero, if hurt { HERO_HURT } else { HERO }, x, y)
     for i in 0..FOES {
-        let was = from.foes[i]
-        let is_now = to.foes[i]
+        let was = s.from.foes[i]
+        let is_now = s.to.foes[i]
         let dies = was.health > 0 && is_now.health == 0 && s.frames > 0
         playdate.Sprites.set_visible(s.foes[i], is_now.health > 0 || dies)
         if dies {
@@ -153,8 +159,8 @@ fn Stage.place(mut s: Stage) needs { playdate.Sprites, playdate.Graphics } {
         if is_now.health == 0 { continue }
         let start = if was.health > 0 { was } else { is_now }
         let lunge: f32 = if is_now.hit { jump } else { 0.0 }
-        let foe_x = between(start.x, is_now.x, t) + (to.x - is_now.x).to_f32() * lunge
-        let foe_y = between(start.y, is_now.y, t) + (to.y - is_now.y).to_f32() * lunge
+        let foe_x = between(start.x, is_now.x, t) + (s.to.x - is_now.x).to_f32() * lunge
+        let foe_y = between(start.y, is_now.y, t) + (s.to.y - is_now.y).to_f32() * lunge
         let mood: i32 = if !is_now.awake { 0 } else if is_now.ready { 2 } else { 1 }
         let kind = match is_now.kind { .Bacterium => BACTERIUM, .Virus => VIRUS, .Osteoclast => OSTEOCLAST }
         s.put(s.foes[i], kind + mood, foe_x, foe_y)

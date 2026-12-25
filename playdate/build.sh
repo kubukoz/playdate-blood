@@ -66,7 +66,16 @@ if [ "$what" != sim ]; then
 	# shellcheck disable=SC2086
 	printf '%s\n' build/arm/*.ll | xargs -P 8 -I {} "$CLANG" --target=thumbv7em-none-eabihf $M7 -O2 \
 		-mno-movt -ffp-contract=off -fno-builtin -ffunction-sections -fdata-sections \
-		-Wno-override-module -c {} -o {}.o
+		-Wno-override-module -fstack-usage -c {} -o {}.o
+	# The console hangs without a word when the stack runs out. `main` never runs.
+	cat build/arm/*.su | awk -F '\t' -v package="$package" -v entry="$entry" '
+		$2 > 2000 {
+			name = $1
+			sub(/^.*:/, "", name); sub(/[$][0-9a-f]*$/, "", name)
+			own = "blood$" package "_"
+			if (index(name, own) == 1) name = substr(name, length(own) + 1)
+			if (name != entry) print "warning: " name " takes " $2 " bytes of stack, and a Playdate has about 10,000 for everything"
+		}' >&2
 	# shellcheck disable=SC2086
 	compile build/arm "$GCC" $M7 $CFLAGS $event -DTARGET_PLAYDATE=1 -mword-relocations -fno-common \
 		-ffunction-sections -fdata-sections

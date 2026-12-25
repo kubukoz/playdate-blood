@@ -20,29 +20,28 @@ pub struct Timeline {
     pub spent: i32
 }
 
-/// Starts over from a moment. It works in place, since a whole `Timeline` is about as big as the
-/// console's stack.
-pub fn Timeline.restart(mut t: Timeline, w: World, spent: i32) {
-    t.moments[0] = w
+/// Starts over from `moments[0]`, which the caller fills in first.
+pub fn Timeline.restart(mut t: Timeline) {
     t.first = 0
     t.count = 1
     t.place = 0
-    t.spent = spent
+    t.spent = 0
 }
 
-fn Timeline.moment(t: Timeline, place: u64) -> World { t.moments[(t.first + place) % PAST] }
+/// Where in `moments` the one at a place is.
+fn Timeline.slot(t: Timeline, place: u64) -> u64 { (t.first + place) % PAST }
 
-pub fn Timeline.now(t: Timeline) -> World { t.moment(t.place) }
+pub fn Timeline.now(t: Timeline) -> view World { t.moments[t.slot(t.place)] }
 
 /// The last moment, even while the player looks at an earlier one.
-pub fn Timeline.latest(t: Timeline) -> World { t.moment(t.count - 1) }
+pub fn Timeline.latest(t: Timeline) -> view World { t.moments[t.slot(t.count - 1)] }
 
 /// How many turns back the player is.
 pub fn Timeline.back(t: Timeline) -> i32 { (t.count - 1 - t.place).to_i32() }
 
 /// How many more turns the player could take back from a place.
 fn Timeline.left_at(t: Timeline, place: u64) -> i32 {
-    START_TURNS + t.moment(place).found - t.spent - (t.count - 1 - place).to_i32()
+    START_TURNS + t.moments[t.slot(place)].found - t.spent - (t.count - 1 - place).to_i32()
 }
 
 pub fn Timeline.left(t: Timeline) -> i32 { t.left_at(t.place) }
@@ -62,8 +61,8 @@ pub fn Timeline.forward(mut t: Timeline) -> bool {
 
 /// Takes a turn from where the player is. Returns whether that was possible.
 pub fn Timeline.act(mut t: Timeline, action: Action) -> bool {
-    let w = t.now()
-    if !w.step(action) { return false }
+    let from = t.slot(t.place)
+    if !t.moments[from].allows(action) { return false }
     t.spent += t.back()
     t.count = t.place + 1
     if t.count == PAST {
@@ -72,6 +71,7 @@ pub fn Timeline.act(mut t: Timeline, action: Action) -> bool {
         t.count += 1
         t.place += 1
     }
-    t.moments[(t.first + t.place) % PAST] = w
-    true
+    let to = t.slot(t.place)
+    t.moments[to] = t.moments[from]
+    t.moments[to].step(action)
 }

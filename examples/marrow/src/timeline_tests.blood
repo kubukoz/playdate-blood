@@ -2,7 +2,7 @@ namespace marrow
 
 priv fn timeline(w: World) -> Timeline {
     let t = Timeline { moments: [w; 64], first: 0, count: 0, place: 0, spent: 0 }
-    t.restart(w, 0)
+    t.restart()
     t
 }
 
@@ -10,7 +10,7 @@ test "looking back is free, and acting there isn't" {
     let start = corridor()
     let t = timeline(start)
     for _ in 0..4 { assert t.act(Action.Right) }
-    let end = t.now()
+    let end = t.now().to_owned()
     for _ in 0..3 { assert t.rewind() }
     assert t.now().x == 2 && t.back() == 3 && t.left() == START_TURNS - 3
     for _ in 0..3 { assert t.forward() }
@@ -29,7 +29,7 @@ test "the same turns lead to the same place" {
         turns[i] = t.now().advise()
         assert t.act(turns[i])
     }
-    let end = t.now()
+    let end = t.now().to_owned()
     for _ in 0..6 { assert t.rewind() }
     for a in turns { assert t.act(a) }
     assert t.now() == end

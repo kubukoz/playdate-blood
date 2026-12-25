@@ -32,7 +32,8 @@ pub fn encode(w: World, spent: i32) -> [u8; 451] {
     o.byte(w.y)
     o.byte(w.health)
     for shift in [0u32, 8, 16, 24] { o.byte((w.random >> shift & 255).to_i32()) }
-    for f in w.foes {
+    for i in 0..FOES {
+        let f = w.foes[i]
         o.byte(match f.kind { .Bacterium => 0, .Virus => 1, .Osteoclast => 2 })
         o.byte(f.x)
         o.byte(f.y)
@@ -40,65 +41,68 @@ pub fn encode(w: World, spent: i32) -> [u8; 451] {
         o.flag(f.awake)
         o.flag(f.ready)
     }
-    for d in w.drops {
+    for i in 0..DROPS {
+        let d = w.drops[i]
         o.byte(d.x)
         o.byte(d.y)
         o.flag(d.heals)
         o.flag(d.there)
     }
-    for t in w.tiles { o.byte(match t { .Bone => 0, .Hollow => 1, .Exit => 2 }) }
+    for i in 0..w.tiles.len() { o.byte(match w.tiles[i] { .Bone => 0, .Hollow => 1, .Exit => 2 }) }
     o.bytes
 }
 
 /// Not a save, or one from another version.
 pub struct BadSave {}
 
-priv struct Reader { bytes: [u8; 451], at: u64 }
+priv struct Reader { at: u64 }
 
 /// A byte that can't be more than `most`.
-priv fn Reader.byte(mut r: Reader, most: i32) -> i32 fails { BadSave } {
-    let n = r.bytes[r.at].to_i32()
+priv fn Reader.byte(mut r: Reader, bytes: [u8; 451], most: i32) -> i32 fails { BadSave } {
+    let n = bytes[r.at].to_i32()
     r.at += 1
     if n > most { fail BadSave {} }
     n
 }
 
-priv fn Reader.pair(mut r: Reader) -> i32 fails { BadSave } { r.byte(255)? + r.byte(255)? * 256 }
+priv fn Reader.pair(mut r: Reader, bytes: [u8; 451]) -> i32 fails { BadSave } { r.byte(bytes, 255)? + r.byte(bytes, 255)? * 256 }
 
-priv fn Reader.flag(mut r: Reader) -> bool fails { BadSave } { r.byte(1)? == 1 }
+priv fn Reader.flag(mut r: Reader, bytes: [u8; 451]) -> bool fails { BadSave } { r.byte(bytes, 1)? == 1 }
 
 /// Reads what `encode` wrote. `found` has what was left to spend, so `spent` starts from 0.
-/// Whatever is in the file, the result is safe to play.
-pub fn decode(bytes: [u8; 451]) -> World fails { BadSave } {
-    let r = Reader { bytes, at: 0 }
-    if r.byte(255)? != VERSION.to_i32() { fail BadSave {} }
-    let w = World.new(1)
-    w.found = r.pair()? - START_TURNS
-    w.floor = r.byte(FLOORS)?
-    w.turn = r.pair()?
-    w.x = r.byte(WIDE - 2)?
-    w.y = r.byte(HIGH - 2)?
-    w.health = r.byte(MAX_HEALTH)?
+/// Whatever is in the file, the result is safe to play, unless this fails.
+pub fn decode(mut w: World, bytes: [u8; 451]) fails { BadSave } {
+    let r = Reader { at: 0 }
+    if r.byte(bytes, 255)? != VERSION.to_i32() { fail BadSave {} }
+    w.mode = Mode.Playing
+    w.events = QUIET
+    w.strike_x = 0
+    w.strike_y = 0
+    w.found = r.pair(bytes)? - START_TURNS
+    w.floor = r.byte(bytes, FLOORS)?
+    w.turn = r.pair(bytes)?
+    w.x = r.byte(bytes, WIDE - 2)?
+    w.y = r.byte(bytes, HIGH - 2)?
+    w.health = r.byte(bytes, MAX_HEALTH)?
     w.random = 0
-    for shift in [0u32, 8, 16, 24] { w.random |= r.byte(255)?.to_u32() << shift }
+    for shift in [0u32, 8, 16, 24] { w.random |= r.byte(bytes, 255)?.to_u32() << shift }
     for i in 0..FOES {
-        let kind = match r.byte(2)? { 0 => Kind.Bacterium, 1 => Kind.Virus, _ => Kind.Osteoclast }
-        let x = r.byte(WIDE - 2)?
-        let y = r.byte(HIGH - 2)?
-        let health = r.byte(2)?
+        let kind = match r.byte(bytes, 2)? { 0 => Kind.Bacterium, 1 => Kind.Virus, _ => Kind.Osteoclast }
+        let x = r.byte(bytes, WIDE - 2)?
+        let y = r.byte(bytes, HIGH - 2)?
+        let health = r.byte(bytes, 2)?
         if health > 0 && !inside(x, y) { fail BadSave {} }
-        w.foes[i] = Foe { kind, x, y, health, awake: r.flag()?, ready: r.flag()?, hit: false }
+        w.foes[i] = Foe { kind, x, y, health, awake: r.flag(bytes)?, ready: r.flag(bytes)?, hit: false }
     }
     for i in 0..DROPS {
-        w.drops[i] = Drop { x: r.byte(WIDE - 2)?, y: r.byte(HIGH - 2)?, heals: r.flag()?, there: r.flag()? }
+        w.drops[i] = Drop { x: r.byte(bytes, WIDE - 2)?, y: r.byte(bytes, HIGH - 2)?, heals: r.flag(bytes)?, there: r.flag(bytes)? }
     }
     for y in 0..HIGH {
         for x in 0..WIDE {
-            let tile = match r.byte(2)? { 0 => Tile.Bone, 1 => Tile.Hollow, _ => Tile.Exit }
+            let tile = match r.byte(bytes, 2)? { 0 => Tile.Bone, 1 => Tile.Hollow, _ => Tile.Exit }
             if tile != Tile.Bone && !inside(x, y) { fail BadSave {} }
             w.tiles[at(x, y)] = tile
         }
     }
     if w.floor == 0 || w.health == 0 || w.random == 0 || w.tiles[at(w.x, w.y)] != Tile.Hollow { fail BadSave {} }
-    w
 }
