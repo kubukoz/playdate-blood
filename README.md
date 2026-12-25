@@ -85,6 +85,7 @@ pub fn main() -> u8 {
 - `update` returns whether it drew anything.
 - `needs` lists the parts of the Playdate a function may use, and the compiler checks it. `playdate.Api` is all of them.
 - To hear about locking, pausing or quitting, export `pd_game_event` with `(mut game: Game, event: u32, arg: u32)`. The numbers are `playdate.Event`'s, in order. Call it from `main` too.
+- The console has only about 10 KB of stack, and hangs when it runs out. Structs and arrays in variables go there, so change big ones in place in your `Game`. `build.sh` warns about functions that take more than 2,000 bytes.
 - If Blood traps on the console, on an overflow for example, the error screen names the trap.
 
 ## The API

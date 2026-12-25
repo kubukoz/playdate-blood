@@ -12,13 +12,13 @@ pub const DROPS: u64 = 4
 /// Cells of a floor that are hollow at first.
 const HOLLOW: i32 = 130
 /// How near a foe has to be to wake up, in steps.
-const HEARING: u16 = 6
+const HEARING: u8 = 6
 /// No foe starts nearer than this.
-const DISTANCE: u16 = 8
+const DISTANCE: u8 = 8
 /// How many turns a drop of marrow takes back.
 pub const DROP_TURNS: i32 = 3
-/// In a field of distances, what can't be reached.
-pub const FAR: u16 = 9999
+/// In a field of distances, what can't be reached, or is this far.
+pub const FAR: u8 = 255
 
 @repr(C, u8) @derive(Copy, Eq)
 pub enum Tile { Bone, Hollow, Exit }
@@ -71,6 +71,9 @@ pub const QUIET: Events = Events {
 }
 
 /// Everything about a moment, so a copy of it is all that it takes to come back.
+///
+/// It's 688 bytes, and a console has little stack, so the game changes the ones in its `Game` in
+/// place. Only the tests and the pilot, which plays in the Simulator, hold any in variables.
 @repr(C) @derive(Copy, Eq)
 pub struct World {
     pub tiles: [Tile; 350]
@@ -103,8 +106,8 @@ pub fn step_y(a: Action) -> i32 { match a { .Down => 1, .Up => -1, _ => 0 } }
 fn size(n: i32) -> i32 { if n < 0 { -n } else { n } }
 
 /// How far each cell is from one of them, along hollow ones.
-pub fn World.distances(w: World, x: i32, y: i32) -> [u16; 350] {
-    let field: [u16; 350] = [FAR; 350]
+pub fn World.distances(w: World, x: i32, y: i32) -> [u8; 350] {
+    let field: [u8; 350] = [FAR; 350]
     let queue: [u16; 350] = [0; 350]
     field[at(x, y)] = 0
     queue[0] = at(x, y).to_u16()
@@ -116,7 +119,7 @@ pub fn World.distances(w: World, x: i32, y: i32) -> [u16; 350] {
         for i in 0..4 {
             let to = at(cell % WIDE + step_x(ACTIONS[i]), cell / WIDE + step_y(ACTIONS[i]))
             if w.tiles[to] == Tile.Bone || field[to] != FAR { continue }
-            field[to] = field[cell.to_u64()] + 1
+            field[to] = std.num.min(field[cell.to_u64()], FAR - 2) + 1
             queue[end] = to.to_u16()
             end += 1
         }
@@ -141,6 +144,7 @@ pub fn World.foe_at(w: World, x: i32, y: i32) -> Option<u64> {
     .None
 }
 
+/// For the tests, the pilot and `main`.
 pub fn World.new(seed: u32) -> World {
     let w = World {
         tiles: [Tile.Bone; 350]
@@ -148,14 +152,30 @@ pub fn World.new(seed: u32) -> World {
         drops: [Drop { x: 0, y: 0, heals: false, there: false }; 4]
         mode: Mode.Playing, floor: 1, turn: 0, x: WIDE / 2, y: HIGH / 2, health: MAX_HEALTH, found: 0
         strike_x: 0, strike_y: 0
-        // Xorshift would be stuck at 0.
-        random: if seed == 0 { 1 } else { seed }
+        random: 1
         events: QUIET
     }
+    w.begin(seed)
+    w
+}
+
+/// Starts a new run in place.
+pub fn World.begin(mut w: World, seed: u32) {
+    w.mode = Mode.Playing
+    w.floor = 1
+    w.turn = 0
+    w.x = WIDE / 2
+    w.y = HIGH / 2
+    w.health = MAX_HEALTH
+    w.found = 0
+    w.strike_x = 0
+    w.strike_y = 0
+    w.events = QUIET
+    // Xorshift would be stuck at 0.
+    w.random = if seed == 0 { 1 } else { seed }
     // Seeds that are close together start out alike.
     for _ in 0..8 { let _ = w.random_below(2) }
     w.dig()
-    w
 }
 
 /// Makes a floor around where the player is.
@@ -228,14 +248,15 @@ fn World.pick_kind(mut w: World) -> Kind {
 }
 
 /// Somewhere free, at least so far from the player.
-fn World.pick_cell(mut w: World, field: [u16; 350], away: u16) -> Option<i32> {
+fn World.pick_cell(mut w: World, field: [u8; 350], away: u8) -> Option<i32> {
     let first = w.random_below(350).to_u64()
     for i in 0..w.tiles.len() {
         let cell = ((first + i) % w.tiles.len()).to_i32()
         let there = field[cell.to_u64()]
         if there == FAR || there < away || w.tiles[cell.to_u64()] != Tile.Hollow { continue }
         let taken = w.foe_at(cell % WIDE, cell / WIDE).is_some()
-        for d in w.drops {
+        for n in 0..DROPS {
+            let d = w.drops[n]
             if d.there && at(d.x, d.y) == cell.to_u64() { taken = true }
         }
         if !taken { return .Some(cell) }
@@ -243,13 +264,17 @@ fn World.pick_cell(mut w: World, field: [u16; 350], away: u16) -> Option<i32> {
     .None
 }
 
+/// Whether the player can do that.
+pub fn World.allows(w: World, action: Action) -> bool {
+    w.mode == Mode.Playing && w.tiles[at(w.x + step_x(action), w.y + step_y(action))] != Tile.Bone
+}
+
 /// Takes a turn. Returns false, and changes nothing, if that isn't possible.
 pub fn World.step(mut w: World, action: Action) -> bool {
-    if w.mode != Mode.Playing { return false }
+    if !w.allows(action) { return false }
     let dx = step_x(action)
     let dy = step_y(action)
     let to = at(w.x + dx, w.y + dy)
-    if w.tiles[to] == Tile.Bone { return false }
     w.turn += 1
     w.events = QUIET
     w.strike_x = 0
@@ -351,7 +376,7 @@ fn World.move_foe(mut w: World, i: u64, x: i32, y: i32) {
     w.foes[i].y = y
 }
 
-fn World.chase(mut w: World, i: u64, field: [u16; 350]) {
+fn World.chase(mut w: World, i: u64, field: [u8; 350]) {
     let f = w.foes[i]
     for n in 0..4 {
         let x = f.x + step_x(ACTIONS[n])
@@ -379,8 +404,8 @@ fn World.burrow(mut w: World, i: u64) {
 
 /// Whether anything is after the player.
 pub fn World.in_danger(w: World) -> bool {
-    for f in w.foes {
-        if f.health > 0 && f.awake { return true }
+    for i in 0..FOES {
+        if w.foes[i].health > 0 && w.foes[i].awake { return true }
     }
     false
 }

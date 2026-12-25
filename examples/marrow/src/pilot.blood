@@ -4,7 +4,7 @@ namespace marrow
 const DEPTH: i32 = 4
 
 /// How good a moment looks. `exit` has the distance to this floor's exit from everywhere.
-fn World.promise(w: World, floor: i32, exit: [u16; 350]) -> i32 {
+fn World.promise(w: World, floor: i32, exit: [u8; 350]) -> i32 {
     match w.mode {
         .Won => return 1000000
         .Dead => return -1000000
@@ -17,7 +17,7 @@ fn World.promise(w: World, floor: i32, exit: [u16; 350]) -> i32 {
     w.health * 40 + w.found * 2 - far * 2 - foes * 5
 }
 
-fn World.search(w: World, depth: i32, floor: i32, exit: [u16; 350]) -> i32 {
+fn World.search(w: World, depth: i32, floor: i32, exit: [u8; 350]) -> i32 {
     if depth == 0 || w.floor > floor || w.mode != Mode.Playing { return w.promise(floor, exit) + depth }
     let best: i32 = -2000000
     let danger = w.in_danger()
