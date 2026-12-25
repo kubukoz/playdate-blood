@@ -23,6 +23,7 @@ cd my-game/my_game
 ../playdate/build.sh          # or `build.sh sim`, or `build.sh device`
 open MyGame.pdx               # in Playdate Simulator
 ../playdate/install.sh        # on a Playdate, connected over USB and unlocked
+../playdate/log.sh            # what it logs there with `System.log`, live
 ```
 
 `new.sh` makes a workspace holding your game and its own copy of the library, so nothing changes under you. `install.sh run` starts the game on the console too; **Device → Upload Game to Device** in the Simulator also installs it. Functions that are new in SDK 3.1 need Playdate OS 3.1 or newer. The scripts find the SDK through `PLAYDATE_SDK_PATH` or `~/.Playdate/config`.
@@ -86,7 +87,7 @@ pub fn main() -> u8 {
 - `needs` lists the parts of the Playdate a function may use, and the compiler checks it. `playdate.Api` is all of them.
 - To hear about locking, pausing or quitting, export `pd_game_event` with `(mut game: Game, event: u32, arg: u32)`. The numbers are `playdate.Event`'s, in order. Call it from `main` too.
 - The console has only about 10 KB of stack, and hangs when it runs out. Structs and arrays in variables go there, so change big ones in place in your `Game`. `build.sh` warns about functions that take more than 2,000 bytes.
-- If Blood traps on the console, on an overflow for example, the error screen names the trap.
+- If Blood traps on the console, on an overflow for example, the error screen names the trap, and so does `log.sh` if it's listening. `log.sh errors` shows the last errors and the last crash that the console noted.
 
 ## The API
 
