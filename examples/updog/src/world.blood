@@ -1,0 +1,320 @@
+namespace updog
+
+/// The game advances in steps of a fiftieth of a second, so a run depends only on its seed and inputs.
+/// Distances are in pixels, and speeds in pixels a step. Heights go up from the ground.
+pub const STEP_SECONDS: f32 = 0.02
+/// The insides of the walls.
+pub const LEFT_WALL: f32 = 20.0
+pub const RIGHT_WALL: f32 = 380.0
+/// From the middle of the shiba to where it bumps into a wall.
+const GIRTH: f32 = 14.0
+/// How much speed a bump leaves, and for how many steps holding on towards the wall does nothing.
+const BOUNCE: f32 = 0.96
+const DAZED: i32 = 14
+pub const VIEW: f32 = 240.0
+/// From one floor to the next.
+pub const STOREY: f32 = 48.0
+/// Every so many floors, one goes from wall to wall, and the tower looks different from there.
+pub const SECTION: i32 = 50
+
+pub const FASTEST: f32 = 5.0
+const GRAVITY: f32 = 0.32
+/// A jump from standing gets to the next floor. Running adds its speed, up to four floors' worth.
+const JUMP: f32 = 6.3
+const FALL: f32 = 9.0
+/// How far from its middle the shiba still has a paw on a floor.
+const PAWS: f32 = 9.0
+/// A jump still works for one step less than this after running off a floor.
+const GRACE: i32 = 9
+/// The view starts to climb on this floor, and gets faster every so many steps.
+const START: i32 = 5
+pub const HURRY: i32 = 1250
+const HURRIES: i32 = 7
+/// How long a combo waits for the next jump that skips a floor.
+pub const PATIENCE: i32 = 150
+/// What each trick adds to a combo: bouncing off a wall on the way, and climbing this many floors at once.
+pub const TRICK: i32 = 2
+const LEAP: i32 = 4
+/// The combos that reach each rank.
+const RANKS: [i32; 10] = [4, 8, 12, 18, 25, 35, 50, 70, 100, 150]
+/// How far under the view the paws can be before it's over: from there, not even the ears show.
+const DEPTH: f32 = 44.0
+
+@repr(C, u8) @derive(Copy, Eq)
+pub enum Mode { Title, Playing, Over }
+
+@derive(Copy)
+pub struct Input {
+    /// -1, 0 or 1.
+    pub run: f32
+    /// Whether the button is down. Holding it jumps again on landing.
+    pub jump: bool
+}
+
+/// What happened in a step, for the sounds.
+@repr(C) @derive(Copy)
+pub struct Events {
+    pub jumped: bool
+    pub bumped: bool
+    pub landed: bool
+    /// A jump skipped a floor, so the combo grew.
+    pub skipped: bool
+    /// The combo reached another rank.
+    pub ranked: bool
+    pub tricked: bool
+    /// A combo ended and paid out.
+    pub paid: bool
+    pub hurried: bool
+    pub section: bool
+    pub over: bool
+}
+
+pub const QUIET: Events = Events {
+    jumped: false, bumped: false, landed: false, skipped: false, ranked: false, tricked: false, paid: false, hurried: false, section: false, over: false
+}
+
+@repr(C) @derive(Copy)
+pub struct World {
+    pub mode: Mode
+    pub mode_steps: i32
+    pub seed: u32
+    /// The middle of the shiba, and the height of its paws.
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    /// Positive on the way up.
+    pub vy: f32
+    pub facing: f32
+    pub grounded: bool
+    pub air_steps: i32
+    /// The speed that the last jump began with.
+    pub leap: f32
+    pub coyote: i32
+    /// Steps left in which holding on towards the last wall does nothing.
+    pub dazed: i32
+    /// The height at the bottom of the view.
+    pub bottom: f32
+    /// The floor that the shiba was on last, and the highest one.
+    pub floor: i32
+    pub top: i32
+    /// Steps since the view started to climb by itself, or 0.
+    pub climb_steps: i32
+    /// Wall bumps since the last jump.
+    pub air_bumps: i32
+    /// Floors climbed in this combo and what tricks added, in how many jumps, and the steps left to go on with it.
+    pub combo: i32
+    pub combo_jumps: i32
+    /// The highest floor of this combo.
+    pub combo_top: i32
+    pub combo_steps: i32
+    pub best_combo: i32
+    /// Which tricks the last landing had, and steps since then and since the last new rank.
+    pub bounced: bool
+    pub leapt: bool
+    pub trick_steps: i32
+    pub rank_steps: i32
+    /// The last combo that paid out, what it paid, and steps since then.
+    pub paid_combo: i32
+    pub paid: i32
+    pub paid_steps: i32
+    /// What combos have paid. Floors come on top.
+    pub bonus: i32
+    pub events: Events
+}
+
+pub fn World.new(seed: u32, mode: Mode) -> World {
+    World {
+        mode, mode_steps: 0, seed, x: 120.0, y: 0.0, vx: 0.0, vy: 0.0, facing: 1.0
+        grounded: true, air_steps: 0, leap: 0.0, coyote: 0, dazed: 0, bottom: -32.0, floor: 0, top: 0, climb_steps: 0
+        air_bumps: 0, bounced: false, leapt: false, trick_steps: 1000, rank_steps: 1000, paid_combo: 0
+        combo: 0, combo_jumps: 0, combo_top: 0, combo_steps: 0, best_combo: 0, paid: 0, paid_steps: 1000, bonus: 0
+        events: QUIET
+    }
+}
+
+/// A floor, by its middle and half of its width.
+@derive(Copy)
+pub struct Floor { pub x: f32, pub half: f32 }
+
+/// A number that looks random, but is always the same for a seed and an `n`.
+@overflow(wrap)
+fn mix(seed: u32, n: u32) -> u32 {
+    let x = seed * 747796405 + n * 2654435769 + 1
+    x ^= x >> 15
+    x *= 2246822519
+    x ^= x >> 13
+    x *= 3266489917
+    x ^ x >> 16
+}
+
+/// Floors aren't kept anywhere, since `n` and the seed are enough to work one out.
+pub fn World.floor_at(w: World, n: i32) -> Floor {
+    if n % SECTION == 0 { return Floor { x: 200.0, half: (RIGHT_WALL - LEFT_WALL) / 2.0 } }
+    let r = mix(w.seed, n.to_u32())
+    let widest = std.f32.max(66.0 - 0.14 * n.to_f32(), 28.0)
+    let half = widest + (r / 1024 % 16).to_f32()
+    let room = RIGHT_WALL - LEFT_WALL - half * 2.0
+    Floor { x: LEFT_WALL + half + room * (r % 1000).to_f32() / 999.0, half }
+}
+
+pub fn size(x: f32) -> f32 { std.f32.max(x, -x) }
+
+fn Floor.holds(f: Floor, x: f32) -> bool { size(x - f.x) <= f.half + PAWS }
+
+pub fn World.score(w: World) -> i32 { w.top * 10 + w.bonus }
+
+/// How fast the view climbs: slow at first, and faster with every hurry.
+pub fn World.hurries(w: World) -> i32 { std.num.min(w.climb_steps / HURRY, HURRIES) }
+
+fn World.climb(mut w: World) {
+    // It follows the shiba up, but never down.
+    let ahead = w.y - w.bottom - 125.0
+    if ahead > 0.0 { w.bottom += ahead * 0.2 }
+    if w.top < START { return }
+    w.climb_steps += 1
+    if w.climb_steps % HURRY == 0 && w.climb_steps / HURRY <= HURRIES { w.events.hurried = true }
+    w.bottom += 0.45 + 0.2 * w.hurries().to_f32()
+}
+
+/// The rank of a combo, from 0 to 10.
+pub fn rank(combo: i32) -> i32 {
+    let n: i32 = 0
+    for least in RANKS { if combo >= least { n += 1 } }
+    n
+}
+
+/// Pays for a combo of two jumps or more with the square of its floors.
+fn World.end_combo(mut w: World) {
+    if w.combo_jumps >= 2 {
+        w.paid_combo = w.combo
+        w.paid = w.combo * w.combo
+        w.paid_steps = 0
+        w.bonus += w.paid
+        w.best_combo = std.num.max(w.best_combo, w.combo)
+        w.events.paid = true
+    }
+    w.combo = 0
+    w.combo_jumps = 0
+    w.combo_steps = 0
+}
+
+fn World.land(mut w: World, n: i32) {
+    w.y = n.to_f32() * STOREY
+    w.vy = 0.0
+    if w.grounded { return }
+    w.grounded = true
+    w.events.landed = true
+    let climbed = n - w.floor
+    w.floor = n
+    if n / SECTION > w.top / SECTION { w.events.section = true }
+    w.top = std.num.max(w.top, n)
+    // After a fall in a combo, floors that it had already don't count again.
+    let from = if w.combo > 0 { w.combo_top } else { n - climbed }
+    if climbed >= 2 && n > from {
+        let before = rank(w.combo)
+        w.combo += n - from
+        w.combo_top = n
+        w.bounced = w.air_bumps > 0
+        w.leapt = climbed >= LEAP
+        if w.bounced { w.combo += TRICK }
+        if w.leapt { w.combo += TRICK }
+        if w.bounced || w.leapt {
+            w.trick_steps = 0
+            w.events.tricked = true
+        }
+        if rank(w.combo) > before {
+            w.rank_steps = 0
+            w.events.ranked = true
+        }
+        w.combo_jumps += 1
+        w.combo_steps = PATIENCE
+        w.events.skipped = true
+    } else if climbed == 1 {
+        // A fall, or landing where it jumped from, only takes time.
+        w.end_combo()
+    }
+}
+
+/// Turns the shiba round at a wall.
+fn World.bump(mut w: World) {
+    let low = LEFT_WALL + GIRTH
+    let high = RIGHT_WALL - GIRTH
+    if w.x >= low && w.x <= high { return }
+    w.x = std.f32.clamp(w.x, low, high)
+    // Walking into it slowly just stops.
+    if size(w.vx) < 1.0 {
+        w.vx = 0.0
+        return
+    }
+    w.vx = -w.vx * BOUNCE
+    w.facing = if w.vx > 0.0 { 1.0 } else { -1.0 }
+    w.dazed = DAZED
+    if !w.grounded { w.air_bumps += 1 }
+    w.events.bumped = true
+}
+
+fn World.move_shiba(mut w: World, input: Input) {
+    w.dazed = std.num.max(w.dazed - 1, 0)
+    if w.dazed > 0 && input.run * w.vx <= 0.0 {
+        // The bump carries it.
+    } else if input.run != 0.0 {
+        w.facing = input.run
+        // Turning round is quicker than speeding up.
+        let grip: f32 = if input.run * w.vx < 0.0 { 0.4 } else { 0.16 }
+        w.vx = std.f32.clamp(w.vx + input.run * grip, -FASTEST, FASTEST)
+    } else {
+        let drag: f32 = if w.grounded { 0.25 } else { 0.06 }
+        w.vx -= std.f32.clamp(w.vx, -drag, drag)
+    }
+    w.x += w.vx
+    w.bump()
+
+    w.coyote = if w.grounded { GRACE } else { std.num.max(w.coyote - 1, 0) }
+    if input.jump && w.coyote > 0 {
+        // A late jump gets as high as one from the edge.
+        if !w.grounded { w.y = w.floor.to_f32() * STOREY }
+        w.leap = size(w.vx)
+        w.vy = JUMP + w.leap
+        w.grounded = false
+        w.coyote = 0
+        w.air_steps = 0
+        w.air_bumps = 0
+        w.events.jumped = true
+    }
+    w.vy = std.f32.max(w.vy - GRAVITY, -FALL)
+    w.air_steps += 1
+    let before = w.y
+    w.y += w.vy
+    if w.vy < 0.0 {
+        // It falls less than a storey in a step, so there's one floor it can have crossed.
+        let n = std.f32.floor(before / STOREY).to_i32()
+        if n >= 0 && w.y <= n.to_f32() * STOREY && w.floor_at(n).holds(w.x) {
+            w.land(n)
+            return
+        }
+    }
+    if w.grounded { w.air_steps = 0 }
+    w.grounded = false
+}
+
+/// Advances the game by one step.
+pub fn World.step(mut w: World, input: Input) {
+    w.events = QUIET
+    w.mode_steps += 1
+    w.paid_steps += 1
+    w.trick_steps += 1
+    w.rank_steps += 1
+    if w.mode != Mode.Playing { return }
+    w.move_shiba(input)
+    if w.combo > 0 {
+        w.combo_steps -= 1
+        if w.combo_steps <= 0 { w.end_combo() }
+    }
+    w.climb()
+    if w.y < w.bottom - DEPTH {
+        w.end_combo()
+        w.mode = Mode.Over
+        w.mode_steps = 0
+        w.events.over = true
+    }
+}

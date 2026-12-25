@@ -1,0 +1,263 @@
+namespace updog
+
+const STILL: Input = Input { run: 0.0, jump: false }
+const JUMP_UP: Input = Input { run: 0.0, jump: true }
+
+/// The height of a jump at a speed.
+fn reach(speed: f32) -> f32 {
+    let w = World.new(1, Mode.Playing)
+    w.vx = speed
+    let most: f32 = 0.0
+    w.step(Input { run: 1.0, jump: true })
+    while w.vy > 0.0 {
+        most = w.y
+        w.step(Input { run: 1.0, jump: false })
+    }
+    most
+}
+
+/// A shiba that just jumped from floor 5 and comes down on `n`.
+fn landing(mut w: World, n: i32) {
+    w.grounded = false
+    w.x = w.floor_at(n).x
+    w.vx = 0.0
+    w.y = n.to_f32() * STOREY + 1.0
+    w.vy = -2.0
+    w.bottom = w.y - 100.0
+    w.step(STILL)
+    assert w.grounded
+    assert w.floor == n
+}
+
+test "a jump from standing reaches the next floor, and a fast one skips three" {
+    assert reach(0.0) > STOREY
+    assert reach(0.0) < STOREY * 2.0
+    assert reach(FASTEST) > STOREY * 4.0
+    assert reach(FASTEST) < STOREY * 5.0
+}
+
+test "the shiba stays on the ground" {
+    let w = World.new(1, Mode.Playing)
+    for _ in 0..500 {
+        w.step(STILL)
+        assert w.grounded
+        assert w.y == 0.0
+        assert !w.events.landed
+    }
+}
+
+test "a wall turns the shiba round without slowing it much" {
+    let w = World.new(1, Mode.Playing)
+    let bumps: i32 = 0
+    for _ in 0..400 {
+        w.step(Input { run: if w.vx < 0.0 { -1.0 } else { 1.0 }, jump: false })
+        assert w.x >= LEFT_WALL && w.x <= RIGHT_WALL
+        if w.events.bumped {
+            bumps += 1
+            assert size(w.vx) > FASTEST * 0.9
+            assert w.facing * w.vx > 0.0
+        }
+    }
+    assert bumps >= 3
+}
+
+test "holding on towards the wall doesn't stop a bump at once" {
+    let w = World.new(1, Mode.Playing)
+    while !w.events.bumped { w.step(Input { run: 1.0, jump: false }) }
+    for _ in 0..8 { w.step(Input { run: 1.0, jump: false }) }
+    assert w.vx < -4.0
+}
+
+test "floors are between the walls" {
+    for n in 1..400 {
+        let f = World.new(5, Mode.Playing).floor_at(n.to_i32())
+        assert f.x - f.half >= LEFT_WALL - 0.1
+        assert f.x + f.half <= RIGHT_WALL + 0.1
+    }
+}
+
+test "a jump goes through floors from below, and lands on them" {
+    let w = World.new(1, Mode.Playing)
+    w.x = w.floor_at(1).x
+    w.step(JUMP_UP)
+    while !w.grounded { w.step(STILL) }
+    assert w.floor == 1
+    assert w.y == STOREY
+    assert w.score() == 10
+}
+
+test "a combo pays the square of its floors" {
+    let w = World.new(3, Mode.Playing)
+    landing(mut w, 2)
+    landing(mut w, 5)
+    assert w.combo == 5
+    assert w.combo_jumps == 2
+    landing(mut w, 6)
+    assert w.events.paid
+    assert w.combo == 0
+    assert w.score() == 60 + 25
+    assert w.best_combo == 5
+}
+
+test "tricks add to a combo" {
+    let w = World.new(3, Mode.Playing)
+    landing(mut w, 4)
+    assert w.leapt && !w.bounced
+    assert w.combo == 4 + TRICK
+    w.air_bumps = 1
+    landing(mut w, 6)
+    assert w.bounced && !w.leapt
+    assert w.combo == 4 + TRICK + 2 + TRICK
+    w.air_bumps = 0
+    landing(mut w, 8)
+    assert !w.events.tricked
+}
+
+test "a bump only counts in the air" {
+    let w = World.new(1, Mode.Playing)
+    while !w.events.bumped { w.step(Input { run: 1.0, jump: false }) }
+    assert w.air_bumps == 0
+    w.x = 360.0
+    w.vx = 4.0
+    w.step(Input { run: 1.0, jump: true })
+    while !w.events.bumped { w.step(Input { run: 1.0, jump: false }) }
+    assert w.air_bumps == 1
+}
+
+test "a combo rises through the ranks" {
+    assert rank(3) == 0
+    assert rank(4) == 1
+    assert rank(150) == 10
+    let w = World.new(3, Mode.Playing)
+    landing(mut w, 3)
+    assert !w.events.ranked
+    landing(mut w, 5)
+    assert w.events.ranked
+}
+
+test "one jump isn't a combo, and a combo runs out" {
+    let w = World.new(3, Mode.Playing)
+    landing(mut w, 3)
+    landing(mut w, 4)
+    assert w.score() == 40
+    landing(mut w, 6)
+    landing(mut w, 8)
+    w.grounded = true
+    for _ in 0..PATIENCE { w.step(STILL) }
+    assert w.combo == 0
+    assert w.score() == 80 + 16
+}
+
+test "the view waits for the fifth floor, then climbs without you" {
+    let w = World.new(3, Mode.Playing)
+    for _ in 0..1000 { w.step(STILL) }
+    assert w.mode == Mode.Playing
+    landing(mut w, 5)
+    let steps: i32 = 0
+    while w.mode == Mode.Playing {
+        w.step(STILL)
+        steps += 1
+    }
+    assert steps > 100
+    assert steps < 500
+}
+
+test "every section starts with a floor from wall to wall" {
+    let w = World.new(9, Mode.Playing)
+    for n in 0..4 {
+        for x in 2..39 { assert w.floor_at(n.to_i32() * SECTION).holds(x.to_f32() * 10.0) }
+    }
+}
+
+/// How high the autopilot gets with a seed in some steps.
+fn climb(seed: u32, steps: u32) -> World {
+    let w = World.new(seed, Mode.Playing)
+    let p = NO_PLAN
+    for _ in 0..steps {
+        w.step(p.advise(w))
+        if w.mode == Mode.Over { break }
+    }
+    w
+}
+
+/// Only holds down right and the button.
+fn hold(seed: u32) -> World {
+    let w = World.new(seed, Mode.Playing)
+    while w.mode == Mode.Playing { w.step(Input { run: 1.0, jump: true }) }
+    w
+}
+
+test "there's always a way up" {
+    for seed in 1..5 {
+        let w = climb(seed.to_u32(), 6000)
+        assert w.top > 100
+    }
+}
+
+test "holding everything down isn't enough" {
+    let total: i32 = 0
+    for seed in 1..41 {
+        let w = hold(seed.to_u32())
+        total += w.top
+    }
+    assert total / 40 < 40
+}
+
+test "it isn't over while the ears still show" {
+    let w = World.new(3, Mode.Playing)
+    landing(mut w, 3)
+    w.bottom = w.y + 42.0
+    for _ in 0..50 { w.step(STILL) }
+    assert w.mode == Mode.Playing
+    // It can still jump back into view.
+    w.step(JUMP_UP)
+    for _ in 0..10 { w.step(STILL) }
+    assert w.mode == Mode.Playing
+    assert w.y > w.bottom - 10.0
+    landing(mut w, 3)
+    w.bottom = w.y + 45.0
+    w.step(STILL)
+    assert w.mode == Mode.Over
+}
+
+test "a fall keeps the combo and its timer, but floors count once" {
+    let w = World.new(3, Mode.Playing)
+    landing(mut w, 3)
+    landing(mut w, 6)
+    let left = w.combo_steps
+    landing(mut w, 3)
+    assert w.combo == 6
+    assert w.combo_steps == left - 1
+    landing(mut w, 6)
+    assert w.combo == 6
+    assert w.combo_steps == left - 2
+    landing(mut w, 5)
+    landing(mut w, 8)
+    assert w.combo == 8
+    assert w.combo_steps > left - 2
+    landing(mut w, 9)
+    assert w.events.paid
+    assert w.paid == 64
+}
+
+/// Runs off floor 3 and jumps so many steps later. Returns whether it jumped.
+fn late_jump(steps: u32) -> bool {
+    let w = World.new(3, Mode.Playing)
+    landing(mut w, 3)
+    // Off the edge, wherever that is, but away from the walls.
+    let f = w.floor_at(3)
+    let way: f32 = if f.x < 200.0 { 1.0 } else { -1.0 }
+    w.x = f.x + way * (f.half + 5.0)
+    w.vx = way * 4.0
+    while w.grounded { w.step(Input { run: way, jump: false }) }
+    for _ in 1..steps { w.step(Input { run: way, jump: false }) }
+    w.step(Input { run: way, jump: true })
+    if w.events.jumped { assert w.y > 3.0 * STOREY + JUMP }
+    w.events.jumped
+}
+
+test "a jump still works just after running off a floor" {
+    assert late_jump(1)
+    assert late_jump(8)
+    assert !late_jump(9)
+}

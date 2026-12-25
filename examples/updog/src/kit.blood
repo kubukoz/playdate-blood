@@ -1,0 +1,149 @@
+namespace updog
+
+/// What the game holds on to from the Playdate, and the best score, which it saves.
+@repr(C)
+pub struct Kit {
+    pub small: playdate.Font
+    pub large: playdate.Font
+    /// They take turns, so that a sound can start while another ends.
+    pub beeps: [playdate.Synth; 4]
+    pub hop: playdate.Synth
+    pub noise: playdate.Synth
+    pub voice: playdate.Synth
+    pub turn: u32
+    pub best: i32
+}
+
+fn new_synth(wave: playdate.Waveform, decay: f32, sustain: f32) -> playdate.Synth needs { playdate.Synths } {
+    let s = playdate.Synths.new()
+    playdate.Synths.set_waveform(s, wave)
+    playdate.Synths.set_attack_time(s, 0.003)
+    playdate.Synths.set_decay_time(s, decay)
+    playdate.Synths.set_sustain_level(s, sustain)
+    playdate.Synths.set_release_time(s, 0.06)
+    s
+}
+
+pub fn Kit.new() -> Kit needs { playdate.Api } {
+    let bytes: [u8; 3] = [0; 3]
+    let best: i32 = if playdate.read_file("save", mut bytes) == .Some(3) {
+        bytes[0].to_i32() + bytes[1].to_i32() * 256 + bytes[2].to_i32() * 65536
+    } else { 0 }
+    Kit {
+        small: playdate.Graphics.load_font("/System/Fonts/Asheville-Sans-14-Bold.pft")
+        large: playdate.Graphics.load_font("/System/Fonts/Roobert-24-Medium.pft")
+        beeps: [
+            new_synth(.Triangle, 0.15, 0.3), new_synth(.Triangle, 0.15, 0.3)
+            new_synth(.Triangle, 0.15, 0.3), new_synth(.Triangle, 0.15, 0.3)
+        ]
+        hop: new_synth(.Square, 0.08, 0.0)
+        noise: new_synth(.Noise, 0.05, 0.0)
+        voice: new_synth(.Sawtooth, 0.1, 0.4)
+        turn: 0, best
+    }
+}
+
+/// Keeps a score if it's the best.
+pub fn Kit.finish(mut k: Kit, score: i32) needs { playdate.Files } {
+    if score <= k.best { return }
+    k.best = std.num.min(score, 16777215)
+    let bytes = [(k.best % 256).to_u8(), (k.best / 256 % 256).to_u8(), (k.best / 65536).to_u8()]
+    // If the disk is full, the game still goes on.
+    let _ = playdate.write_file("save", bytes)
+}
+
+fn later(delay: f32) -> u32 needs { playdate.Sound } {
+    if delay > 0.0 { playdate.Sound.time() + (delay * 44100.0).to_u32() } else { 0 }
+}
+
+/// Plays a MIDI note. Keep to G, A, B, D and E, which the tune in music.blood is made of.
+fn Kit.beep(mut k: Kit, note: f32, volume: f32, seconds: f32, delay: f32) needs { playdate.Synths, playdate.Sound } {
+    k.turn = (k.turn + 1) % 4
+    playdate.Synths.play_midi_note(k.beeps[k.turn.to_u64()], note, volume, seconds, later(delay))
+}
+
+fn Kit.woof(k: Kit, pitch: f32, delay: f32) needs { playdate.Synths, playdate.Sound } {
+    playdate.Synths.play_note(k.voice, pitch, 0.35, 0.07, later(delay))
+}
+
+pub fn Kit.play(mut k: Kit, w: World) needs { playdate.Synths, playdate.Sound } {
+    let e = w.events
+    // The faster it runs, the higher it sounds.
+    if e.jumped { playdate.Synths.play_note(k.hop, 260.0 + 70.0 * w.leap, 0.12, 0.05, 0) }
+    if e.bumped { playdate.Synths.play_note(k.noise, 300.0, 0.3, 0.05, 0) }
+    if e.landed { playdate.Synths.play_note(k.noise, 700.0, 0.15, 0.02, 0) }
+    if e.skipped {
+        // It climbs the tune's scale with the combo.
+        let scale: [f32; 8] = [79.0, 81.0, 83.0, 86.0, 88.0, 91.0, 93.0, 95.0]
+        let at = std.num.min(w.combo_jumps - 1, 6).to_u64()
+        k.beep(scale[at], 0.25, 0.05, 0.0)
+        k.beep(scale[at + 1], 0.25, 0.1, 0.07)
+    }
+    if e.tricked { k.beep(98.0, 0.25, 0.12, 0.14) }
+    if e.ranked { k.woof(400.0 + 20.0 * rank(w.combo).to_f32(), 0.05) }
+    if e.paid && !e.over {
+        k.beep(83.0, 0.3, 0.06, 0.0)
+        k.beep(86.0, 0.3, 0.06, 0.08)
+        k.beep(91.0, 0.3, 0.2, 0.16)
+        // Woof, and woof again for a big one.
+        k.woof(440.0, 0.0)
+        if w.paid >= 100 { k.woof(494.0, 0.18) }
+    }
+    if e.hurried {
+        for i in 0..3 {
+            k.beep(88.0, 0.35, 0.08, i.to_f32() * 0.25)
+        }
+    }
+    if e.section {
+        k.beep(79.0, 0.3, 0.1, 0.0)
+        k.beep(83.0, 0.3, 0.1, 0.1)
+        k.beep(86.0, 0.3, 0.3, 0.2)
+    }
+    if e.over {
+        k.beep(74.0, 0.4, 0.15, 0.0)
+        k.beep(71.0, 0.4, 0.15, 0.2)
+        k.beep(67.0, 0.4, 0.4, 0.4)
+    }
+}
+
+/// Draws text that starts at `x`, is centred on it, or ends there. Returns its width.
+fn Kit.text(k: Kit, s: [u8], x: i32, y: i32, align: playdate.Align, large: bool) -> i32 needs { playdate.Graphics } {
+    let font = if large { k.large } else { k.small }
+    let width = playdate.Graphics.text_width(font, s, .Utf8, 0)
+    let left = match align { .Left => x, .Center => x - width / 2, .Right => x - width }
+    playdate.Graphics.set_font(font)
+    let _ = playdate.Graphics.draw_text(s, .Utf8, left, y)
+    width
+}
+
+/// Black text with a white edge, centred on `x`, for drawing over anything.
+fn Kit.outlined(k: Kit, s: [u8], x: i32, y: i32, large: bool) needs { playdate.Graphics } {
+    let _ = playdate.Graphics.set_draw_mode(.FillWhite)
+    for i in 0..9 {
+        let _ = k.text(s, x + (i.to_i32() % 3 - 1) * 2, y + (i.to_i32() / 3 - 1) * 2, .Center, large)
+    }
+    let _ = playdate.Graphics.set_draw_mode(.FillBlack)
+    let _ = k.text(s, x, y, .Center, large)
+    let _ = playdate.Graphics.set_draw_mode(.Copy)
+}
+
+/// Text in the making, without the heap.
+@derive(Copy)
+pub struct Line { pub bytes: [u8; 32], pub length: u64 }
+
+pub fn Line.new() -> Line { Line { bytes: [0; 32], length: 0 } }
+
+pub fn Line.view(l: Line) -> [u8] { l.bytes[0..l.length] }
+
+pub fn Line.add(mut l: Line, text: [u8]) {
+    for i in 0..text.len() {
+        l.bytes[l.length] = text[i]
+        l.length += 1
+    }
+}
+
+pub fn Line.add_number(mut l: Line, n: i32) {
+    if n >= 10 { l.add_number(n / 10) }
+    l.bytes[l.length] = '0' + (n % 10).to_u8()
+    l.length += 1
+}

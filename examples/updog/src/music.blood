@@ -1,0 +1,65 @@
+namespace updog
+
+// A bouncy pentatonic tune, with two steps to a beat. It speeds up with the tower. Times are in
+// samples, 44,100 a second, by the console's audio clock.
+
+/// 140 beats a minute, and how much shorter a step gets with every hurry.
+const STEP: u32 = 9450
+const HASTE: u32 = 260
+/// How far ahead notes are scheduled: longer than a frame, shorter than a step.
+const AHEAD: u32 = 4410
+
+/// The bass note of each bar, as MIDI notes: G, Em, C, D, twice.
+const ROOTS: [i32; 8] = [43, 40, 36, 38, 43, 40, 36, 38]
+/// Eight steps a bar, and 0 for a rest.
+const TUNE: [i32; 64] = [
+    67, 0, 71, 74, 0, 71, 74, 76
+    0, 74, 0, 71, 67, 0, 69, 0
+    71, 0, 71, 69, 0, 67, 64, 0
+    69, 0, 71, 0, 69, 0, 62, 0
+    67, 0, 71, 74, 0, 76, 79, 0
+    76, 0, 74, 71, 0, 74, 0, 71
+    76, 76, 0, 74, 0, 71, 69, 67
+    69, 0, 74, 0, 69, 0, 0, 0
+]
+
+@repr(C)
+pub struct Music {
+    /// The next step to schedule, and when it's due.
+    pub next: u32
+    pub at: u32
+    pub bass: playdate.Synth
+    pub lead: playdate.Synth
+    pub drum: playdate.Synth
+}
+
+pub fn Music.new() -> Music needs { playdate.Synths } {
+    Music {
+        next: 0, at: 0
+        bass: new_synth(.Triangle, 0.15, 0.2)
+        lead: new_synth(.Square, 0.12, 0.1)
+        drum: new_synth(.Noise, 0.03, 0.0)
+    }
+}
+
+/// Plays what's due. Call it every frame. Without `lead`, it's only the bass and the drum.
+@overflow(wrap)
+pub fn Music.play(mut m: Music, hurries: i32, lead: bool) needs { playdate.Synths, playdate.Sound } {
+    let step = STEP - HASTE * hurries.to_u32()
+    let now = playdate.Sound.time()
+    // After a pause, go on from here instead of catching up.
+    if m.at - now + step > step * 2 + AHEAD { m.at = now }
+    // Adding a step keeps this positive when it's a little late.
+    if m.at - now + step > step + AHEAD { return }
+    let place = (m.next % 8).to_u64()
+    let bar = (m.next / 8 % 8).to_u64()
+    // The bass hops between octaves.
+    let octave: i32 = if place % 2 == 1 { 12 } else { 0 }
+    if place != 6 { playdate.Synths.play_midi_note(m.bass, (ROOTS[bar] + octave).to_f32(), 0.35, 0.08, m.at) }
+    if place % 4 == 2 { playdate.Synths.play_note(m.drum, 3000.0, 0.12, 0.04, m.at) }
+    else if place % 2 == 1 { playdate.Synths.play_note(m.drum, 7000.0, 0.04, 0.02, m.at) }
+    let note = TUNE[bar * 8 + place]
+    if lead && note > 0 { playdate.Synths.play_midi_note(m.lead, note.to_f32(), 0.09, 0.1, m.at) }
+    m.next += 1
+    m.at += step
+}

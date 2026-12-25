@@ -1,0 +1,56 @@
+namespace updog
+
+/// The autopilot, for the tests and the GIF. It tries out jumps from where it stands, and keeps the best:
+/// run one way for a while, jump, then steer.
+@repr(C) @derive(Copy)
+pub struct Pilot { pub first: f32, pub wait: i32, pub second: f32 }
+
+pub const NO_PLAN: Pilot = Pilot { first: 0.0, wait: 0, second: 0.0 }
+
+fn Pilot.input(p: Pilot, step: i32) -> Input {
+    if step < p.wait { Input { run: p.first, jump: false } }
+    else { Input { run: p.second, jump: step == p.wait } }
+}
+
+/// How good a plan is, by where it lands.
+fn Pilot.promise(p: Pilot, start: World) -> f32 {
+    let w = start
+    for i in 0..150 {
+        w.step(p.input(i.to_i32()))
+        if w.mode == Mode.Over { return -1000.0 }
+        if i.to_i32() > p.wait && w.grounded {
+            // High, soon, fast, and not at the bottom or on the very edge.
+            let f = w.floor_at(w.floor)
+            let spare = std.f32.min(f.half + PAWS - size(w.x - f.x), 25.0)
+            let low = std.f32.max(90.0 - (w.y - w.bottom), 0.0)
+            let skipped: f32 = if w.events.skipped { 40.0 } else { 0.0 }
+            return (w.floor - start.floor).to_f32() * 20.0 + skipped + size(w.vx) * 6.0 + spare - low - i.to_f32() * 0.25
+        }
+        // It ran off the floor before it could jump.
+        if i.to_i32() < p.wait && !w.grounded { return -900.0 }
+    }
+    -1000.0
+}
+
+/// What to press now. Call it before every step.
+pub fn Pilot.advise(mut p: Pilot, w: World) -> Input {
+    if w.grounded && p.wait < 0 || p.first == 0.0 {
+        let best: f32 = -2000.0
+        let start = w
+        for a in 0..2 {
+            for b in 0..3 {
+                for c in 0..16 {
+                    let plan = Pilot { first: a.to_f32() * 2.0 - 1.0, wait: c.to_i32() * 3, second: b.to_f32() - 1.0 }
+                    let promise = plan.promise(start)
+                    if promise > best {
+                        best = promise
+                        p = plan
+                    }
+                }
+            }
+        }
+    }
+    let input = p.input(0)
+    p.wait -= 1
+    input
+}

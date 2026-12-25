@@ -1,0 +1,7 @@
+name=Updog
+author=kubukoz
+description=A shiba, a tower, and only one way to go.
+bundleID=com.kubukoz.updog
+version=0.1.0
+buildNumber=1
+imagePath=launcher

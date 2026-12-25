@@ -1,0 +1,551 @@
+namespace updog
+
+/// Sine to within 0.06, which is plenty for a wobble, of an angle in full turns.
+fn wave(turns: f32) -> f32 {
+    let t = turns - std.f32.floor(turns)
+    if t < 0.5 { 16.0 * t * (0.5 - t) } else { 16.0 * (t - 0.5) * (t - 1.0) }
+}
+
+fn px(x: f32) -> i32 { std.f32.floor(x + 0.5).to_i32() }
+
+fn rect(x: i32, y: i32, w: i32, h: i32, color: playdate.Color) needs { playdate.Graphics } {
+    playdate.Graphics.fill_rect(x, y, w, h, color)
+}
+
+fn stroke(x1: i32, y1: i32, x2: i32, y2: i32, width: i32, color: playdate.Color) needs { playdate.Graphics } {
+    playdate.Graphics.draw_line(x1, y1, x2, y2, width, color)
+}
+
+/// A white box with a black edge.
+fn panel(x: i32, y: i32, w: i32, h: i32, radius: i32) needs { playdate.Graphics } {
+    playdate.Graphics.fill_round_rect(x, y, w, h, radius, playdate.BLACK)
+    playdate.Graphics.fill_round_rect(x + 2, y + 2, w - 4, h - 4, radius - 2, playdate.WHITE)
+}
+
+/// Where to draw something: the place of its origin, its tilt in turns, its size, and 1 to face
+/// right or -1 to face left. Outlines are in `ink`.
+@derive(Copy)
+struct Pose { pub x: f32, pub y: f32, pub tilt: f32, pub scale: f32, pub facing: f32, pub ink: playdate.Color }
+
+fn Pose.at_x(p: Pose, x: f32, y: f32) -> f32 {
+    p.x + p.scale * (x * p.facing * wave(p.tilt + 0.25) - y * wave(p.tilt))
+}
+
+fn Pose.at_y(p: Pose, x: f32, y: f32) -> f32 {
+    p.y + p.scale * (x * p.facing * wave(p.tilt) + y * wave(p.tilt + 0.25))
+}
+
+fn Pose.disc(p: Pose, x: f32, y: f32, r: f32, color: playdate.Color) needs { playdate.Graphics } {
+    playdate.fill_circle(px(p.at_x(x, y)), px(p.at_y(x, y)), std.num.max(px(r * p.scale), 1), color)
+}
+
+fn Pose.line(p: Pose, x1: f32, y1: f32, x2: f32, y2: f32, width: i32, color: playdate.Color) needs { playdate.Graphics } {
+    stroke(px(p.at_x(x1, y1)), px(p.at_y(x1, y1)), px(p.at_x(x2, y2)), px(p.at_y(x2, y2)), width, color)
+}
+
+/// A closed curve through points, which are x and y in turn, with an edge if `edge` isn't 0.
+/// Up to 12 points.
+fn Pose.blob(p: Pose, points: [f32], color: playdate.Color, edge: i32) needs { playdate.Graphics } {
+    let out: [i32; 72] = [0; 72]
+    let count = points.len() / 2
+    for i in 0..count {
+        let a = (i + count - 1) % count * 2
+        let b = i * 2
+        let c = (i + 1) % count * 2
+        let d = (i + 2) % count * 2
+        for k in 0..3 {
+            // Catmull and Rom's spline.
+            let t = k.to_f32() / 3.0
+            let wa = ((2.0 - t) * t - 1.0) * t / 2.0
+            let wb = ((3.0 * t - 5.0) * t * t + 2.0) / 2.0
+            let wc = ((4.0 - 3.0 * t) * t + 1.0) * t / 2.0
+            let wd = (t - 1.0) * t * t / 2.0
+            let x = points[a] * wa + points[b] * wb + points[c] * wc + points[d] * wd
+            let y = points[a + 1] * wa + points[b + 1] * wb + points[c + 1] * wc + points[d + 1] * wd
+            out[i * 6 + k * 2] = px(p.at_x(x, y))
+            out[i * 6 + k * 2 + 1] = px(p.at_y(x, y))
+        }
+    }
+    let n = count * 3
+    playdate.Graphics.fill_polygon(out[0..n * 2], color, .NonZero)
+    if edge == 0 { return }
+    for i in 0..n {
+        let j = (i + 1) % n
+        stroke(out[i * 2], out[i * 2 + 1], out[j * 2], out[j * 2 + 1], edge, p.ink)
+    }
+}
+
+/// The middle of the tail from the shiba's back to its tip, which curls in.
+const TAIL: [f32; 12] = [-13.0, -5.0, -18.0, -10.0, -17.5, -17.0, -12.0, -21.0, -6.5, -18.0, -7.5, -13.0]
+
+/// The legs reach to 17 below the middle of the shiba.
+const SOLE: f32 = 17.0
+const SCALE: f32 = 0.9
+
+/// A leg from a hip on the body to a paw.
+fn Pose.leg(p: Pose, hip: f32, paw_x: f32, paw_y: f32, fur: playdate.Color) needs { playdate.Graphics } {
+    p.line(hip, 2.0, paw_x, paw_y - 2.0, 7, p.ink)
+    p.disc(paw_x + 1.0, paw_y - 3.0, 3.8, p.ink)
+    p.line(hip, 2.0, paw_x, paw_y - 3.0, 3, fur)
+    p.disc(paw_x + 1.0, paw_y - 3.5, 2.0, playdate.WHITE)
+}
+
+/// The shiba, seen from the side.
+fn World.draw_shiba(w: World, time: f32, x: f32, y: f32) needs { playdate.Graphics } {
+    // It would get lost in the night with a black outline.
+    let night = look_of(w.top / SECTION) == Look.Night
+    let ink = if night { playdate.WHITE } else { playdate.BLACK }
+    let fur = playdate.Color.shade(if night { 9 } else { 12 })
+    let speed = size(w.vx)
+    let running = w.grounded && speed > 0.3
+    let flying = !w.grounded
+    // A big jump comes with somersaults.
+    let flip = if flying && w.leap >= 4.0 { w.air_steps.to_f32() / 36.0 * w.facing }
+        else if flying { std.f32.clamp(-w.vy * 0.012, -0.06, 0.06) * w.facing } else { 0.0 }
+    // It gallops once in 50 pixels.
+    let stride = w.x / 50.0 * w.facing
+    let bounce = if running { wave(stride * 2.0) * 1.2 } else { 0.0 }
+    let p = Pose { x, y: y - SOLE * SCALE + bounce, tilt: flip, scale: SCALE, facing: w.facing, ink }
+
+    // The far legs, then the near ones.
+    for side in 0..2 {
+        let near = side == 1
+        let shade = if near { fur } else { playdate.Color.shade(6) }
+        let shift: f32 = if near { 0.0 } else { 0.14 }
+        let aside: f32 = if near { 0.0 } else { 3.0 }
+        let sole = SOLE - bounce
+        if flying && w.vy > 0.0 {
+            p.leg(-9.0 + aside, -17.0 + aside, 13.0, shade)
+            p.leg(9.0 + aside, 16.0 + aside, 10.0, shade)
+        } else if flying {
+            p.leg(-9.0 + aside, -11.0 + aside, 16.0, shade)
+            p.leg(9.0 + aside, 13.0 + aside, 15.0, shade)
+        } else {
+            let reach = if running { std.f32.min(3.0 + speed * 1.6, 9.0) } else { 0.0 }
+            for end in 0..2 {
+                let hip: f32 = if end == 0 { -9.0 } else { 9.0 }
+                let phase = stride + shift + (if end == 0 { 0.0 } else { 0.45 })
+                let lift = if running { std.f32.max(wave(phase + 0.25), 0.0) * 4.0 } else { 0.0 }
+                p.leg(hip + aside, hip + aside + reach * wave(phase), sole - lift, shade)
+            }
+        }
+    }
+
+    let wag = if running || flying { 1.5 * wave(time * 4.0) } else { 2.5 * wave(time * 1.5) }
+    // First the edge of all of the tail, then the fur.
+    for pass in 0..2 {
+        for i in 0..16 {
+            let at = i / 3 * 2
+            let next = std.num.min(at + 2, 10)
+            let part = (i % 3).to_f32() / 3.0
+            let along = i.to_f32() / 15.0
+            let tx = TAIL[at] + (TAIL[next] - TAIL[at]) * part + wag * along
+            let ty = TAIL[at + 1] + (TAIL[next + 1] - TAIL[at + 1]) * part
+            let r = 4.4 - 1.0 * along
+            if pass == 0 { p.disc(tx, ty, r + 1.8, p.ink) }
+            else { p.disc(tx, ty, r, if i > 11 { playdate.WHITE } else { fur }) }
+        }
+    }
+    p.disc(-12.0 + wag * 0.6, -14.5, 1.4, playdate.BLACK)
+    p.blob([
+        -14.0, -6.0, -6.0, -9.0, 4.0, -10.0, 12.0, -11.0, 16.0, -3.0, 13.0, 6.0, 4.0, 7.0, -6.0, 5.0, -14.0, 5.0
+    ], fur, 2)
+    p.blob([14.5, -4.0, 12.5, 5.0, 2.0, 6.0, 8.0, 0.0], playdate.WHITE, 0)
+
+    // The head looks up on the way up.
+    let nod: f32 = if flying && w.vy > 0.0 { -2.0 } else if flying { 1.0 } else { wave(time * 0.4) * 0.6 }
+    let head = Pose { x: p.at_x(0.0, nod), y: p.at_y(0.0, nod), ..p }
+    // On the way down, the ears stand up.
+    let ear: f32 = if flying && w.vy < 0.0 { -33.0 } else { -31.0 }
+    head.blob([12.5, -24.0, 17.0, ear, 19.5, -21.0], playdate.Color.shade(6), 2)
+    head.blob([
+        4.0, -15.0, 7.0, -23.0, 14.0, -25.0, 20.0, -21.0, 22.0, -16.5, 27.5, -14.0, 27.5, -9.0, 21.0, -5.5, 11.0, -4.0, 4.5, -8.0
+    ], fur, 2)
+    head.blob([21.0, -14.0, 26.5, -12.5, 26.5, -10.0, 20.0, -6.5, 11.0, -5.0, 10.0, -10.0, 15.0, -11.0], playdate.WHITE, 0)
+    head.blob([5.5, -20.0, 8.0, ear, 14.0, -23.5], fur, 2)
+    head.disc(27.5, -13.5, 2.4, playdate.BLACK)
+    head.disc(17.0, -20.0, 1.6, playdate.WHITE)
+    if w.mode == Mode.Over || wave(time * 0.23) > 0.985 {
+        head.line(16.0, -16.0, 20.0, -16.0, 2, playdate.BLACK)
+    } else {
+        head.disc(18.0, -16.5, 2.0, playdate.BLACK)
+    }
+    if flying || speed > 3.0 {
+        // Its tongue flaps.
+        head.line(21.0, -9.0, 26.0, -9.0, 2, playdate.BLACK)
+        head.line(21.0, -8.0, 18.0, -5.0 + wave(time * 5.0), 3, playdate.BLACK)
+    } else { head.line(20.0, -9.0, 26.0, -10.0, 1, playdate.BLACK) }
+}
+
+/// What the tower looks like for fifty floors.
+@derive(Copy, Eq)
+enum Look { Wood, Stone, Snow, Cloud, Night }
+
+fn look_of(section: i32) -> Look {
+    match section % 5 { 0 => Look.Wood, 1 => Look.Stone, 2 => Look.Snow, 3 => Look.Cloud, _ => Look.Night }
+}
+
+/// Bricks and windows, which pass by at half the speed of the floors.
+fn World.draw_wall(w: World, windows: bool) needs { playdate.Graphics } {
+    rect(0, 0, 400, 240, playdate.WHITE)
+    let rise = w.bottom * 0.5 + 100.0
+    let first = std.f32.floor(rise / 20.0).to_i32()
+    for row in first..first + 14 {
+        let y = 240 - px(row.to_f32() * 20.0 - rise) - 20
+        for column in 0..9 {
+            let r = mix(7, (row * 16 + column.to_i32()).to_u32())
+            let x = column.to_i32() * 50 - row % 2 * 25
+            if r % 5 < 2 { rect(x + 1, y + 1, 48, 18, playdate.Color.shade(if windows { 13 } else { 14 })) }
+        }
+    }
+    if !windows { return }
+    let storey = std.f32.floor(rise / 130.0).to_i32()
+    for i in storey..storey + 4 {
+        let x = 40 + (mix(11, i.to_u32()) % 280).to_i32()
+        let y = 240 - px(i.to_f32() * 130.0 - rise)
+        playdate.fill_circle(x + 20, y - 40, 20, playdate.Color.shade(9))
+        rect(x, y - 40, 40, 40, playdate.Color.shade(9))
+        rect(x + 18, y - 60, 4, 60, playdate.WHITE)
+        rect(x, y - 32, 40, 4, playdate.WHITE)
+    }
+}
+
+/// Things scattered over the sky. They pass by at a fraction of the speed, and move on their own.
+fn World.draw_sky(w: World, look: Look, time: f32) needs { playdate.Graphics } {
+    let night = look == Look.Night
+    let snow = look == Look.Snow
+    rect(0, 0, 400, 240, if night { playdate.BLACK } else if snow { playdate.Color.shade(10) } else { playdate.WHITE })
+    let count: u64 = if look == Look.Cloud { 5 } else { 36 }
+    for i in 0..count {
+        let r = mix(23, i.to_u32())
+        let near = (r / 512 % 4).to_f32()
+        // Snow falls, and everything sinks as the shiba climbs.
+        let sink = w.bottom * (0.15 + near * 0.08) + (if snow { time * (25.0 + near * 12.0) } else { 0.0 })
+        let loose = (r / 4096 % 340).to_f32() + sink
+        let y = px(loose - std.f32.floor(loose / 340.0) * 340.0) - 50
+        let drift = if night { 0.0 } else if snow { 8.0 * wave(time * 0.2 + near * 0.3) } else { time * (4.0 + near * 3.0) }
+        let far = (r % 400).to_f32() + drift
+        let x = px(far - std.f32.floor(far / 400.0) * 400.0)
+        if snow { playdate.fill_circle(x, y, 2 + px(near * 0.6), playdate.WHITE) }
+        else if night {
+            // They twinkle.
+            let big = wave(time * 0.3 + i.to_f32() * 0.17) > 0.6
+            rect(x, y, 2, 2, playdate.WHITE)
+            if big && near > 1.0 {
+                rect(x - 3, y, 8, 1, playdate.WHITE)
+                rect(x, y - 3, 1, 8, playdate.WHITE)
+            }
+        } else {
+            for k in 0..2 {
+                let left = x - k.to_i32() * 400
+                let light = playdate.Color.shade(14)
+                playdate.fill_circle(left, y, 20, light)
+                playdate.fill_circle(left + 28, y - 10, 28, light)
+                playdate.fill_circle(left + 58, y, 20, light)
+            }
+        }
+    }
+}
+
+/// Where a height is on the screen.
+fn World.screen_y(w: World, height: f32) -> i32 { 240 - px(height - w.bottom) }
+
+fn World.draw_backdrop(w: World, time: f32) needs { playdate.Graphics } {
+    let whole = SECTION.to_f32() * STOREY
+    let first = std.num.max(std.f32.floor(w.bottom / whole).to_i32(), 0)
+    // At most two sections are in view, and a floor divides them.
+    for section in first..first + 2 {
+        let low = if section == first { 240 } else { w.screen_y(section.to_f32() * whole) }
+        if low <= 0 { return }
+        playdate.Graphics.set_clip_rect(0, 0, 400, low)
+        match look_of(section) {
+            .Wood => w.draw_wall(false)
+            .Stone => w.draw_wall(true)
+            .Snow => w.draw_sky(Look.Snow, time)
+            .Cloud => w.draw_sky(Look.Cloud, time)
+            .Night => w.draw_sky(Look.Night, time)
+        }
+    }
+    playdate.Graphics.clear_clip_rect()
+}
+
+/// A floor from `left`, with its top at `y`.
+fn draw_floor(look: Look, left: i32, y: i32, width: i32) needs { playdate.Graphics } {
+    match look {
+        .Wood => {
+            playdate.Graphics.fill_round_rect(left, y, width, 11, 3, playdate.BLACK)
+            rect(left + 2, y + 2, width - 4, 6, playdate.WHITE)
+            for i in 1..(width / 24) + 1 {
+                let x = left + i * 24
+                if x < left + width - 6 { rect(x, y + 2, 2, 6, playdate.BLACK) }
+                rect(x - 16, y + 5, 9, 1, playdate.BLACK)
+            }
+        }
+        .Stone => {
+            rect(left, y, width, 13, playdate.BLACK)
+            rect(left + 2, y + 2, width - 4, 9, playdate.Color.shade(10))
+            rect(left + 2, y + 2, width - 4, 2, playdate.WHITE)
+            for i in 1..(width / 20) + 1 {
+                if i * 20 < width - 4 { rect(left + i * 20, y + 2, 2, 9, playdate.BLACK) }
+            }
+        }
+        .Snow => {
+            for i in 0..width / 12 {
+                let x = left + 4 + i * 12
+                let drop = 13 + (i * 5 + left % 3) % 7
+                let spike: [i32; 6] = [x - 3, y + 6, x + 5, y + 6, x + 1, y + drop + 4]
+                playdate.Graphics.fill_polygon(spike, playdate.BLACK, .NonZero)
+                stroke(x + 1, y + 6, x + 1, y + drop - 2, 1, playdate.WHITE)
+            }
+            playdate.Graphics.fill_round_rect(left, y, width, 11, 5, playdate.BLACK)
+            playdate.Graphics.fill_round_rect(left + 2, y + 2, width - 4, 7, 3, playdate.WHITE)
+        }
+        .Cloud => {
+            for pass in 0..2 {
+                let edge: i32 = if pass == 0 { 2 } else { 0 }
+                let color = if pass == 0 { playdate.BLACK } else { playdate.WHITE }
+                for i in 0..(width - 16) / 14 + 1 {
+                    playdate.fill_circle(left + 8 + i * 14, y + 8, 6 + i % 2 * 2 + edge, color)
+                }
+                playdate.Graphics.fill_round_rect(left + 2 - edge, y + 2 - edge, width - 4 + edge * 2, 8 + edge * 2, 4, color)
+            }
+        }
+        .Night => {
+            playdate.Graphics.fill_round_rect(left, y, width, 9, 4, playdate.WHITE)
+            rect(left + 4, y + 4, width - 8, 2, playdate.BLACK)
+        }
+    }
+}
+
+fn World.draw_floors(w: World, kit: Kit) needs { playdate.Graphics } {
+    let first = std.num.max(std.f32.floor((w.bottom - 24.0) / STOREY).to_i32(), 0)
+    for n in first..first + 7 {
+        let y = w.screen_y(n.to_f32() * STOREY)
+        if y > 250 || y < -30 { continue }
+        if n == 0 {
+            rect(0, y, 400, 240, playdate.BLACK)
+            rect(0, y + 2, 400, 3, playdate.WHITE)
+            continue
+        }
+        let look = look_of(n / SECTION)
+        let f = w.floor_at(n)
+        if n % SECTION == 0 { draw_floor(look, 14, y, 372) }
+        else {
+            let left = px(f.x - f.half)
+            let width = px(f.half * 2.0)
+            draw_floor(look, left, y, width)
+        }
+        if n % 10 == 0 {
+            let x = std.num.clamp(px(f.x), 44, 356)
+            let sign = Line.new()
+            sign.add_number(n)
+            panel(x - 21, y + 7, 42, 22, 5)
+            let _ = kit.text(sign.view(), x, y + 10, .Center, false)
+        }
+    }
+}
+
+/// The walls, which pass by as fast as the floors do.
+fn World.draw_walls(w: World) needs { playdate.Graphics } {
+    let ground = std.num.min(w.screen_y(0.0), 240)
+    rect(0, 0, 20, ground, playdate.BLACK)
+    rect(380, 0, 20, ground, playdate.BLACK)
+    let first = std.num.max(std.f32.floor(w.bottom / 12.0).to_i32(), 0)
+    let stone = playdate.Color.shade(12)
+    for row in first..first + 21 {
+        let y = w.screen_y(row.to_f32() * 12.0) - 11
+        // Every other row is two halves.
+        for left in [0i32, 382] {
+            rect(left, y, 18, 10, stone)
+            if row % 2 == 0 { rect(left + 8, y, 2, 10, playdate.BLACK) }
+        }
+    }
+}
+
+fn draw_star(x: i32, y: i32, r: i32) needs { playdate.Graphics } {
+    let half = std.num.max(r / 3, 1)
+    let points: [i32; 16] = [
+        x, y - r, x + half, y - half, x + r, y, x + half, y + half, x, y + r, x - half, y + half, x - r, y, x - half, y - half
+    ]
+    playdate.Graphics.fill_polygon(points, playdate.WHITE, .NonZero)
+    for i in 0..8 {
+        let j = (i + 1) % 8
+        stroke(points[i * 2], points[i * 2 + 1], points[j * 2], points[j * 2 + 1], 1, playdate.BLACK)
+    }
+}
+
+/// Stars where the shiba was a moment ago in a big jump.
+fn World.draw_trail(w: World) needs { playdate.Graphics } {
+    if w.grounded || w.leap < 4.0 || w.mode == Mode.Over { return }
+    for i in 1..6 {
+        let ago = i.to_i32() * 4 + w.air_steps % 4
+        if ago > w.air_steps { return }
+        let t = ago.to_f32()
+        let height = w.y - w.vy * t - 0.16 * t * t
+        // Before a bump, it came from the other side.
+        let past = w.x - w.vx * t
+        let x = if past < LEFT_WALL { LEFT_WALL * 2.0 - past } else if past > RIGHT_WALL { RIGHT_WALL * 2.0 - past } else { past }
+        draw_star(px(x), w.screen_y(height + 16.0) + ago * 7 % 11 - 5, 9 - i.to_i32())
+    }
+}
+
+fn praise(rank: i32) -> [u8] {
+    match rank {
+        0 => "nice"
+        1 => "wow"
+        2 => "such jump"
+        3 => "very up"
+        4 => "many floor"
+        5 => "much tower"
+        6 => "so high"
+        7 => "amaze"
+        8 => "very sky"
+        9 => "such legend"
+        _ => "to the moon"
+    }
+}
+
+/// Names the tricks of the last landing, over the shiba.
+fn World.draw_tricks(w: World, kit: Kit) needs { playdate.Graphics } {
+    if w.trick_steps >= 45 || w.mode != Mode.Playing { return }
+    let line = Line.new()
+    line.add(if w.bounced && w.leapt { "bonk + leap +" } else if w.bounced { "bonk +" } else { "leap +" })
+    line.add_number(if w.bounced && w.leapt { TRICK * 2 } else { TRICK })
+    let x = std.num.clamp(px(w.x), 80, 320)
+    kit.outlined(line.view(), x, std.num.max(w.screen_y(w.y) - 58 - w.trick_steps / 4, 32), false)
+}
+
+fn World.draw_hud(w: World, kit: Kit) needs { playdate.Graphics } {
+    let score = Line.new()
+    score.add_number(w.score())
+    let width = std.num.max(playdate.Graphics.text_width(kit.small, score.view(), .Utf8, 0) + 18, 34)
+    panel(24, 4, width, 24, 8)
+    let _ = kit.text(score.view(), 24 + width / 2, 8, .Center, false)
+    if w.combo > 0 {
+        // The floors in the combo, and the time left for the next jump.
+        let combo = Line.new()
+        combo.add("+")
+        combo.add_number(w.combo)
+        let wide = playdate.Graphics.text_width(kit.small, combo.view(), .Utf8, 0)
+        let left = 28 + width
+        panel(left, 4, wide + 66, 24, 8)
+        let _ = kit.text(combo.view(), left + 9, 8, .Left, false)
+        rect(left + wide + 15, 12, 42, 8, playdate.BLACK)
+        let used = 38 - 38 * w.combo_steps / PATIENCE
+        rect(left + wide + 55 - used, 14, used, 4, playdate.WHITE)
+    }
+    if w.mode == Mode.Playing && w.paid_steps < 70 {
+        let y = 74 - w.paid_steps / 6
+        kit.outlined(praise(rank(w.paid_combo)), 200, y, true)
+        let points = Line.new()
+        points.add("+")
+        points.add_number(w.paid)
+        kit.outlined(points.view(), 200, y + 30, false)
+    } else if w.mode == Mode.Playing && w.combo > 0 && w.rank_steps < 45 {
+        kit.outlined(praise(rank(w.combo)), 200, 74 - w.rank_steps / 6, true)
+    } else if w.mode == Mode.Playing && w.climb_steps >= HURRY && w.climb_steps < HURRY * 8 && w.climb_steps % HURRY < 90 {
+        if w.climb_steps / 10 % 3 > 0 { kit.outlined("much hurry", 200, 50, true) }
+    }
+}
+
+/// A letter of the name, from strokes on a grid 4 wide and 6 high.
+fn draw_letter(x: i32, y: i32, path: [i32]) needs { playdate.Graphics } {
+    for pass in 0..2 {
+        let r: i32 = if pass == 0 { 9 } else { 5 }
+        let color = if pass == 0 { playdate.BLACK } else { playdate.WHITE }
+        for i in 0..path.len() / 2 {
+            let x1 = x + path[i * 2] * 11
+            let y1 = y + path[i * 2 + 1] * 10
+            playdate.fill_circle(x1, y1, r, color)
+            if i == 0 { continue }
+            stroke(x + path[i * 2 - 2] * 11, y + path[i * 2 - 1] * 10, x1, y1, r * 2, color)
+        }
+    }
+}
+
+fn draw_title(kit: Kit, time: f32) needs { playdate.Graphics } {
+    let hop: [i32; 5] = [0; 5]
+    for i in 0..5 { hop[i] = 34 - px(std.f32.max(wave(time * 0.6 - i.to_f32() * 0.09), 0.0) * 9.0) }
+    draw_letter(46, hop[0], [0, 0, 0, 5, 1, 6, 3, 6, 4, 5, 4, 0])
+    draw_letter(112, hop[1], [0, 6, 0, 0, 3, 0, 4, 1, 4, 2, 3, 3, 0, 3])
+    draw_letter(178, hop[2], [0, 0, 3, 0, 4, 1, 4, 5, 3, 6, 0, 6, 0, 0])
+    draw_letter(244, hop[3], [1, 0, 3, 0, 4, 1, 4, 5, 3, 6, 1, 6, 0, 5, 0, 1, 1, 0])
+    draw_letter(310, hop[4], [4, 1, 3, 0, 1, 0, 0, 1, 0, 5, 1, 6, 3, 6, 4, 5, 4, 3, 2, 3])
+    panel(236, 118, 132, 78, 12)
+    let _ = kit.text("A to start", 302, 126, .Center, false)
+    let best = Line.new()
+    best.add("Best ")
+    best.add_number(kit.best)
+    let _ = kit.text("B for bonuses", 302, 146, .Center, false)
+    let _ = kit.text(best.view(), 302, 168, .Center, false)
+}
+
+/// What earns points.
+pub fn draw_help(kit: Kit) needs { playdate.Graphics } {
+    rect(0, 0, 400, 240, playdate.BLACK)
+    panel(8, 6, 384, 228, 12)
+    let _ = kit.text("Bonuses", 200, 12, .Center, true)
+    let _ = kit.text("Floor", 24, 48, .Left, false)
+    let _ = kit.text("10 points for each new one", 92, 48, .Left, false)
+    let _ = kit.text("Combo", 24, 72, .Left, false)
+    let _ = kit.text("Jump up 2 floors or more, then", 92, 72, .Left, false)
+    let _ = kit.text("do it again within 3 seconds", 92, 90, .Left, false)
+    let _ = kit.text("Bonk", 24, 114, .Left, false)
+    let _ = kit.text("+2: hit a wall during the jump", 92, 114, .Left, false)
+    let _ = kit.text("Leap", 24, 138, .Left, false)
+    let _ = kit.text("+2: go up 4 floors in one jump", 92, 138, .Left, false)
+    let _ = kit.text("Payout", 24, 162, .Left, false)
+    let _ = kit.text("The combo times itself: 10 pays 100", 92, 162, .Left, false)
+    let _ = kit.text("Going up just 1 floor ends it", 92, 180, .Left, false)
+    rect(24, 204, 352, 2, playdate.BLACK)
+    let _ = kit.text("A or B to go back", 200, 210, .Center, false)
+}
+
+fn World.draw_result(w: World, kit: Kit) needs { playdate.Graphics } {
+    if w.mode != Mode.Over || w.mode_steps < 15 { return }
+    // It drops in.
+    let y = std.num.min(-150 + (w.mode_steps - 15) * 14, 40)
+    panel(100, y, 200, 154, 14)
+    let _ = kit.text("Not up, dog.", 200, y + 10, .Center, false)
+    let score = Line.new()
+    score.add_number(w.score())
+    let _ = kit.text(score.view(), 200, y + 32, .Center, true)
+    let best = Line.new()
+    if w.score() > 0 && w.score() == kit.best { best.add("New best!") } else {
+        best.add("Best ")
+        best.add_number(kit.best)
+    }
+    let _ = kit.text(best.view(), 200, y + 64, .Center, false)
+    let floors = Line.new()
+    floors.add("Floor ")
+    floors.add_number(w.top)
+    if w.best_combo > 0 {
+        floors.add(", combo ")
+        floors.add_number(w.best_combo)
+    }
+    let _ = kit.text(floors.view(), 200, y + 86, .Center, false)
+    rect(120, y + 112, 160, 2, playdate.BLACK)
+    let _ = kit.text("A again    B bonuses", 200, y + 124, .Center, false)
+}
+
+pub fn World.draw(w: World, kit: Kit, time: f32) needs { playdate.Graphics } {
+    w.draw_backdrop(time)
+    w.draw_floors(kit)
+    w.draw_trail()
+    let y = w.screen_y(w.y)
+    w.draw_shiba(time, w.x, y.to_f32())
+    w.draw_walls()
+    if w.mode == Mode.Title || w.top < 2 && w.mode == Mode.Playing {
+        let _ = playdate.Graphics.set_draw_mode(.FillWhite)
+        let hint = if w.mode == Mode.Title { "What's up, dog?" } else { "Left and right to run. A jumps, higher if you're fast." }
+        let _ = kit.text(hint, 200, w.screen_y(0.0) + 11, .Center, false)
+        let _ = playdate.Graphics.set_draw_mode(.Copy)
+    }
+    if w.mode == Mode.Title {
+        draw_title(kit, time)
+        return
+    }
+    w.draw_tricks(kit)
+    if w.mode == Mode.Playing { w.draw_hud(kit) }
+    w.draw_result(kit)
+}
