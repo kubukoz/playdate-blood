@@ -1,5 +1,7 @@
 # Blood for Playdate
 
+[![BloodPkg](https://bloodpkg.org/badge/kubukoz/playdate-blood.svg)](https://bloodpkg.org/pkg/kubukoz/playdate-blood/)
+
 Write [Playdate](https://play.date) games in [Blood](https://github.com/anomalyco/blood). This is a library with the whole Playdate C API, a build script for the Simulator and the console, and an example game.
 
 [![The autopilot playing Bloodstream](examples/bloodstream/docs/bloodstream.gif)](examples/bloodstream)
